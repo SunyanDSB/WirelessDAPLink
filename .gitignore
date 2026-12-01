@@ -1,0 +1,25 @@
+# 构建产物
+build/
+**/build/
+*.elf
+*.bin
+*.hex
+*.uf2
+*.map
+
+# ESP-IDF
+firmware/esp32s3/**/sdkconfig
+firmware/esp32s3/**/sdkconfig.old
+sdkconfig.old
+.espressif/
+managed_components/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# IDE / OS
+.vscode/ipch/
+.DS_Store
+Thumbs.db

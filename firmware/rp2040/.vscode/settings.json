@@ -1,0 +1,11 @@
+{
+    "cmake.cmakePath": "C:/Users/DAI/.pico-sdk/cmake/v4.3.4/bin/cmake.exe",
+    "cmake.generator": "Ninja",
+    "cmake.configureOnOpen": false,
+    "clangd.arguments": [
+        "--compile-commands-dir=${workspaceFolder}/build",
+        "--query-driver=C:/Users/DAI/.pico-sdk/toolchain/15_2_Rel1/bin/arm-none-eabi-gcc.exe,C:/Users/DAI/.pico-sdk/toolchain/15_2_Rel1/bin/arm-none-eabi-g++.exe",
+        "--background-index",
+        "--completion-style=detailed"
+    ]
+}

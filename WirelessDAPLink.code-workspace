@@ -1,0 +1,12 @@
+{
+    "folders": [
+        { "name": "RP2040", "path": "firmware/rp2040" },
+        { "name": "ESP32-S3 bridge", "path": "firmware/esp32s3/bridge" },
+        { "name": "ESP32-S3 node", "path": "firmware/esp32s3/node" },
+        { "name": "protocol", "path": "protocol" },
+        { "name": "host", "path": "host" },
+        { "name": "hardware", "path": "hardware" },
+        { "name": "docs", "path": "docs" }
+    ],
+    "settings": {}
+}

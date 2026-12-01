@@ -1,0 +1,2 @@
+# Target: esp32s3 (select with: idf.py set-target esp32s3)
+# TODO: node-specific project configuration

@@ -1,0 +1,2 @@
+# Target: esp32s3 (select with: idf.py set-target esp32s3)
+# TODO: bridge-specific project configuration
