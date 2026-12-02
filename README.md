@@ -40,5 +40,9 @@ tools/                   辅助脚本
 ## 文档
 
 - [架构说明](docs/architecture.md)
+- [三份固件的执行计划](docs/plan.md)
+  - [RP2040 固件计划](docs/plan-rp2040.md)
+  - [bridge 固件计划](docs/plan-bridge.md)
+  - [node 固件计划](docs/plan-node.md)
 - [协议草图](docs/protocol.md)
 - [上电与联调步骤](docs/bringup.md)
