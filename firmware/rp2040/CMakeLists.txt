@@ -29,8 +29,11 @@ pico_sdk_init()
 
 add_executable(wireless_daplink_rp2040
     src/main.c
+
     src/usb/usb_descriptors.c
     src/log/usb_log.c
+
+    ${CMAKE_CURRENT_LIST_DIR}/../../protocol/src/wl_wmp.c
 )
 
 target_include_directories(wireless_daplink_rp2040 PRIVATE

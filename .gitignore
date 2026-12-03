@@ -23,3 +23,6 @@ __pycache__/
 .vscode/ipch/
 .DS_Store
 Thumbs.db
+
+# clangd 索引缓存
+**/.cache/clangd/

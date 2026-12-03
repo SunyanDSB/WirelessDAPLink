@@ -4,7 +4,8 @@
     "cmake.configureOnOpen": false,
     "clangd.arguments": [
         "--compile-commands-dir=${workspaceFolder}/build",
-        "--query-driver=C:/Users/DAI/.pico-sdk/toolchain/15_2_Rel1/bin/arm-none-eabi-gcc.exe,C:/Users/DAI/.pico-sdk/toolchain/15_2_Rel1/bin/arm-none-eabi-g++.exe",
+        //"--query-driver=C:/Users/DAI/.pico-sdk/toolchain/15_2_Rel1/bin/arm-none-eabi-gcc.exe,C:/Users/DAI/.pico-sdk/toolchain/15_2_Rel1/bin/arm-none-eabi-g++.exe",
+        "--query-driver=**",
         "--background-index",
         "--completion-style=detailed"
     ]

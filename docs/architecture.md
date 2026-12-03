@@ -767,9 +767,11 @@ profile 不需要改存储格式。
 ```
 protocol/
   include/
-    wl_wmp.h            WMP 帧、地址、能力位、TLV 辅助
+    wl_wmp.h            WMP 帧、地址、能力位、TLV（声明）
     wl_types.h          消息类型、状态码
     wl_cfg.h            配置口命令与参数 ID（与 WirelessSerial 对齐）
+  src/
+    wl_wmp.c            帧编解码、解析器、HELLO、TLV 的实现
 firmware/
   rp2040/
     src/

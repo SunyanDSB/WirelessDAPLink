@@ -2,6 +2,39 @@
     "version": "2.0.0",
     "tasks": [
         {
+            "label": "Compile Project",
+            "type": "shell",
+            "command": "C:/Users/DAI/.pico-sdk/cmake/v4.3.4/bin/cmake.exe",
+            "args": [
+                "--build",
+                "${workspaceFolder}/build",
+                "-j"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Run Project",
+            "dependsOn": [
+                "Compile Project",
+                "Flash RP2040 (auto, no button)"
+            ],
+            "dependsOrder": "sequence",
+            "problemMatcher": []
+        },
+        {
             "label": "Flash RP2040 (auto, no button)",
             "type": "shell",
             "command": "powershell",

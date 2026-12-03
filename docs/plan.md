@@ -103,6 +103,9 @@ protocol/include
 | 6 | TLV 读写辅助 | `wl_wmp.h` | u8/u16/u32 读写边界测试 |
 | 7 | 主机侧单测 | `tests/protocol/`、`tests/CMakeLists.txt` | `ctest` 全部通过 |
 
+> 头文件只放声明与常量，实现统一放在 `protocol/src/wl_wmp.c`；三份固件都必须把
+> 这个 `.c` 加进各自工程（RP2040 的 `add_executable`、ESP-IDF 的 `wl_protocol` 组件）。
+
 ### 3.3 必须固定的常量
 
 | 项 | 值 |
@@ -122,7 +125,7 @@ protocol/include
 
 - `cmake -S tests -B tests/build && cmake --build tests/build && ctest --test-dir tests/build --output-on-failure` 全绿。
 - 头文件在 `-std=c11 -Wall -Wextra` 下零警告。
-- `firmware/rp2040` 与两个 ESP-IDF 工程均能包含头文件并编译。
+- `firmware/rp2040` 与两个 ESP-IDF 工程均能包含头文件并编译，且都编译了 `protocol/src/wl_wmp.c`。
 - `wl_wmp.h` 中不含任何 Pico SDK / ESP-IDF 头文件。
 
 ---

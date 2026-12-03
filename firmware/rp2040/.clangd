@@ -1,0 +1,10 @@
+# clangd config for the RP2040 firmware.
+#
+# Make sure clangd can see the ARM GCC / newlib system headers
+# (assert.h, stdio.h, string.h, ...). These live in the toolchain, not in
+# the Pico SDK include paths that CMake exports, and --query-driver is not
+# reliably picking them up on this machine, so add them explicitly.
+CompileFlags:
+  Add:
+    - -isystem
+    - C:/Users/DAI/.pico-sdk/toolchain/15_2_Rel1/arm-none-eabi/include

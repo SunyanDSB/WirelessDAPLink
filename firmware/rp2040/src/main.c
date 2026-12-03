@@ -4,6 +4,7 @@
 #include "tusb.h"
 
 #include "log/usb_log.h"
+#include "wl_protocol.h"
 
 /*
  * RP2040 开发阶段固件：
@@ -33,6 +34,8 @@ int main(void) {
             usb_log_printf("WirelessDAPLink RP2040 dev firmware\r\n");
             usb_log_printf("USB  : VID:PID = 1209:0001, log CDC + reset interface\r\n");
             usb_log_printf("log  : this CDC port (UART is not used)\r\n");
+            usb_log_printf("proto: WMP v%u, max payload %u\r\n",
+                           (unsigned)WL_PROTO_VER, (unsigned)WL_WMP_MAX_PAYLOAD);
             usb_log_printf("reset: open this port at 1200 baud, or run picotool reboot -u -f\r\n");
             usb_log_printf("\r\n");
         }
