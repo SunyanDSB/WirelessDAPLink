@@ -27,28 +27,40 @@ project(wireless_daplink_rp2040 C CXX ASM)
 
 pico_sdk_init()
 
+set(WL_LOG_LEVEL 3 CACHE STRING "Log level: 0 none, 1 error, 2 warn, 3 info, 4 debug")
+
 add_executable(wireless_daplink_rp2040
     src/main.c
 
     src/usb/usb_descriptors.c
+    src/usb/dap_winusb.c
+    src/usb/cdc_ports.c
+    src/cfg/cfg_port.c
+    src/log/wl_log.c
     src/log/usb_log.c
 
     ${CMAKE_CURRENT_LIST_DIR}/../../protocol/src/wl_wmp.c
+    ${CMAKE_CURRENT_LIST_DIR}/../third_party/lwrb/lwrb.c
 )
 
 target_include_directories(wireless_daplink_rp2040 PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src
     ${CMAKE_CURRENT_LIST_DIR}/../../protocol/include
+    ${CMAKE_CURRENT_LIST_DIR}/../third_party
 )
 
 target_compile_definitions(wireless_daplink_rp2040 PRIVATE
+    WL_LOG_LEVEL=${WL_LOG_LEVEL}
+    # Single-core use: Cortex-M0+ has no LDREX/STREX, so avoid C11 atomics.
+    LWRB_DISABLE_ATOMIC=1
     # 1200-baud touch -> BOOTSEL, no button press
     PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=1
     # vendor reset interface -> picotool reboot -u
     PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE=1
-    PICO_USB_RESET_SUPPORT_MS_OS_20_DESCRIPTOR=1
-    PICO_USB_RESET_MS_OS_20_DESCRIPTOR_ITF=2
-    PICO_USB_RESET_INCLUDE_DEFAULT_APP_DRIVER_CB=1
+    # The application provides its own BOS/MS OS 2.0 descriptor (DAP + reset)
+    # and its own usbd_app_driver_get_cb (DAP driver + reset driver).
+    PICO_USB_RESET_SUPPORT_MS_OS_20_DESCRIPTOR=0
+    PICO_USB_RESET_INCLUDE_DEFAULT_APP_DRIVER_CB=0
 )
 
 target_link_libraries(wireless_daplink_rp2040

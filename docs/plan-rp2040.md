@@ -80,10 +80,10 @@ CMake 需要：
 **实现要点**
 
 1. `tusb_config.h` 固定值：
-   - `CFG_TUD_CDC 6`、`CFG_TUD_VENDOR 1`
+   - `CFG_TUD_CDC 7`（配置 + 5 通道 + 日志）
+   - `CFG_TUD_VENDOR 0`（DAP 用自定义 class driver）
    - `CFG_TUD_CDC_RX_BUFSIZE 512`、`CFG_TUD_CDC_TX_BUFSIZE 512`
-   - `CFG_TUD_CDC_EP_BUFSIZE 64`、`CFG_TUD_VENDOR_EPSIZE 64`
-   - `CFG_TUD_ENDPOINT0_SIZE 64`
+   - `CFG_TUD_CDC_EP_BUFSIZE 64`、`CFG_TUD_ENDPOINT0_SIZE 64`
    - `CFG_TUSB_RHPORT0_MODE (OPT_MODE_DEVICE)`
 2. 端点分配（编译期断言）：
 
@@ -92,22 +92,27 @@ CMake 需要：
    | CDC0 配置 | 0x81（通知）、0x82（Bulk） | 0x01 |
    | CDC1~5 通道 | 0x83~0x8B（通知，奇数）、0x84~0x8C（Bulk，偶数） | 0x02~0x06 |
    | DAP | 0x8D | 0x07 |
+   | CDC6 日志 | 0x8E（通知）、0x8F（Bulk） | 0x08 |
 
-   合计 13 IN / 7 OUT，DPRAM 约 1.1 KB（上限 4 KB）。
+   合计 **15 IN / 8 OUT**，DPRAM 约 1.2 KB（上限 4 KB）。
 3. 描述符：
    - `bcdUSB = 0x0210`
-   - 6 个 `TUD_CDC_DESCRIPTOR`（自带 IAD）
-   - 厂商接口：`bInterfaceClass = 0xFF`、子类/协议 `0x00`、两个 Bulk 64 B
-   - `iInterface` 含字符串 **`CMSIS-DAP`**（pyOCD/OpenOCD 靠它识别 v2）
-   - 产品字符串含 `CMSIS-DAP`
+   - 7 个 `TUD_CDC_DESCRIPTOR`：配置 0/1、通道 2~11、日志 13/14
+   - DAP：厂商接口 12，`TUD_VENDOR_DESCRIPTOR`（类 `0xFF`、子类/协议 0、两个 Bulk 64 B）
+   - 复位接口 15：`TUD_RPI_RESET_DESCRIPTOR`（无端点）
+   - `iInterface` 与产品字符串都含 **`CMSIS-DAP`**（pyOCD/OpenOCD 靠它识别 v2）
 4. WCID：
-   - BOS 中用 `TUD_BOS_MS_OS_20_DESCRIPTOR`
-   - 描述符集含 `MS_OS_20_FEATURE_COMPATIBLE_ID = "WINUSB"`
-   - 注册表属性 `DeviceInterfaceGUIDs = {CDB3B5AD-293B-4663-AA36-1AAE46463776}`
-   - `tud_vendor_control_xfer_cb` 处理 `VENDOR_REQUEST_MICROSOFT` 并返回描述符集
-5. CDC 环：下行 4 KB、上行 8 KB；通知端点不发 `SERIAL_STATE`，空闲回 NAK。
+   - 自定义 BOS，MS OS 2.0 描述符集里放**两个功能子集**：DAP（接口 12）和复位（接口 15）
+   - 配置子集 `bConfigurationValue = 0`；填 1 时 Windows 会拒绝绑定 WinUSB（实测错误码 28）
+   - DAP 的 `DeviceInterfaceGUIDs = {CDB3B5AD-293B-4663-AA36-1AAE46463776}`
+   - `tud_vendor_control_xfer_cb` 处理 `bRequest = 1`、`wIndex = 7`
+   - `usbd_app_driver_get_cb` 返回 DAP + 复位两个 class driver
+5. CDC 环：使用 vendored **LwRB**（`firmware/third_party/lwrb`，MIT，v3.4.0），5 路通道各 4 KB 下行 / 8 KB 上行；
+   通知端点不发 `SERIAL_STATE`，空闲回 NAK。
 6. 配置口：`AA 55` 同步、`LEN ≤ 1024`、CRC16、半包/粘包；实现 `GET_INFO`（10 B）、`ACK`、未知命令回失败。
-7. 板级默认引脚（以硬件引脚表为准）：
+7. 日志：`wl_log` 分级（`NONE/ERR/WRN/INF/DBG`），编译期 `WL_LOG_LEVEL` 过滤，默认 INFO；
+   只输出事件日志，日志 CDC 不做心跳；`-DWL_LOG_LEVEL=4` 打开 DEBUG。
+8. 板级默认引脚（以硬件引脚表为准）：
 
    | 功能 | 引脚 |
    |---|---|
@@ -117,32 +122,30 @@ CMake 需要：
    | bridge EN / BOOT | GPIO8 / GPIO9 |
    | LED | GPIO25 |
 
-**产物**：可枚举的复合设备；`tools/usb_check.py` 能列出 6 个 CDC 与 1 个厂商接口。
+**产物**：7 CDC + DAP WinUSB + 复位接口的复合设备；`tools/usb_check.py` 能列出 7 个 CDC、DAP、Reset。
 
-> **开发阶段先做子集**：日志 CDC + 复位接口（`pico_usb_reset`）先行，用于打通枚举、
-> 日志和免按键下载；P1 的完整目标仍是 6 CDC + DAP WinUSB。
->
-> 若最终保留日志 CDC，它会是第 7 个 CDC：7 组「通知 + 批量 IN」= 14 个 IN，
-> 加 DAP 的 1 个 = **15 个，正好用满 EP1~EP15**，没有余量。建议发布构建用编译开关
-> 关闭日志 CDC，调试构建才启用。
+> 日志 CDC 是第 7 个 CDC：7 组「通知 + 批量 IN」= 14 个 IN，加 DAP 的 1 个 = **15 个，正好用满 EP1~EP15**，没有余量。发布构建如不需要日志，用编译开关关闭；开发期换 PID（当前 0x0003）可绕过 Windows 的 WCID 缓存。
 
 **验收**
 
-- Windows 设备管理器出现 6 个 COM 与「CMSIS-DAP v2」。
+- Windows 设备管理器出现 7 个 COM（Config + Channel1..5 + Log）与「CMSIS-DAP v2」。
+- DAP 与 Reset 两个接口都由 WinUSB 绑定（错误码 0）。
 - `tools/usb_check.py` 能按类 `0xFF/0x00/0x00` + 两个 Bulk 端点识别到 DAP 接口。
 - `pyocd list` 能列出该探针；若因 DAP 命令尚未实现而在连接阶段报错，属预期。
-- 6 个 COM 均可打开；通道口回环测试（临时）无丢字节。
-- 配置口 `GET_INFO` 返回正确长度与字段。
+- 7 个 COM 均可打开；通道口回环测试（临时）无丢字节。
+- 配置口 `GET_INFO` 返回 10 字节且字段正确。
 - 拔插 20 次，COM 号与接口号对应关系不乱。
+- 1200-baud 免按键烧录仍可用。
 
 **风险与处置**
 
 | 风险 | 处置 |
 |---|---|
-| WCID 未生效 → 设备显示未知 | 对照 TinyUSB `webusb_serial` 例程的 BOS/描述符集；检查 `bcdUSB` |
-| Windows 驱动缓存旧绑定 | 卸载设备并勾选删除驱动，重新枚举 |
-| CDC 数过多导致端点不足 | 编译期断言 13/7；DPRAM 余量足够 |
-| `pico_stdio_usb` 抢栈 | 明确关闭 USB stdio，只保留 UART stdio |
+| WCID 未生效（接口错误码 28） | 检查 `bcdUSB=0x0210`、MS OS 长度、配置子集 `bConfigurationValue = 0` |
+| Windows 缓存旧 WCID | 开发期换 PID（当前 0x0003）或卸载设备 |
+| 15 IN / 8 OUT 没有余量 | 发布构建用编译开关关闭日志 CDC |
+| `pico_stdio_usb` 抢栈 | 关闭 USB stdio，应用自管 TinyUSB |
+| CDC 通知端点缺失导致 usbser 不收数据 | 每个 CDC 带中断 IN，空闲回 NAK |
 
 ---
 

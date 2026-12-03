@@ -17,19 +17,28 @@ cmake -S . -B build -G Ninja -DPICO_BOARD=pico -Dpicotool_DIR="C:/Users/DAI/.pic
 cmake --build build
 ```
 
-## 开发阶段固件（当前）
+## 当前固件（P1）
 
 只通过 USB 连接，不使用 UART：
 
 | 接口 | 用途 |
 |---|---|
-| 0 / 1 | CDC 日志口（`iInterface = Log`） |
-| 2 | 厂商复位接口（`pico_usb_reset`，无端点） |
+| 0 / 1 | CDC 配置口（`iInterface = Config`） |
+| 2 ~ 11 | 5 路 CDC 通道口（`Channel1..5`） |
+| 12 | CMSIS-DAP v2（WinUSB，Bulk IN/OUT） |
+| 13 / 14 | CDC 日志口（`Log`） |
+| 15 | 厂商复位接口（WinUSB，无端点） |
 
-- VID:PID：`1209:0001`（pid.codes，开发用）
-- 日志：`usb_log_printf()` → 日志 CDC，`printf` 不进 UART
-- 自动下载：日志口 1200 baud，或 `picotool reboot -u`
+- VID:PID：`1209:0003`（pid.codes，开发用）
+- 日志：`wl_log` 分级输出到日志 CDC，不使用 UART、不输出心跳
+- 日志级别：默认 INFO；`cmake -DWL_LOG_LEVEL=4` 打开 DEBUG
+- 自动下载：任意 CDC 1200 baud → BOOTSEL
+- 配置口：`GET_INFO` / `ACK`
+- 通道口：P1 暂时回环，P2 接入 WMP
 - 首次烧录空白芯片仍需 BOOTSEL 一次
+
+> 7 个 CDC + DAP 用满 15 个 IN 端点；发布构建如果要保留日志口，
+> 需要确认 EP 预算，或者用编译开关关闭日志 CDC。
 
 ## 烧录
 
@@ -42,6 +51,6 @@ VS Code 任务：**Flash RP2040 (auto, no button)**。
 
 ## 后续扩展
 
-- 增加配置口与 5 路通道 CDC，接入 WinUSB CMSIS-DAP v2
+- 配置口接入扫描/绑定/状态命令
 - RP2040 ↔ 无线模块的 WMP 传输
 - 串口复用、DAP 隧道、模式切换

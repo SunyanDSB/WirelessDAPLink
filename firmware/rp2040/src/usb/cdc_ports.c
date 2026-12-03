@@ -1,0 +1,92 @@
+#include "usb/cdc_ports.h"
+
+#include <stdint.h>
+
+#include "lwrb/lwrb.h"
+#include "tusb.h"
+
+#include "cfg/cfg_port.h"
+
+#define CDC_ITF_CFG 0
+#define CDC_ITF_CH_BASE 1
+#define CDC_ITF_LOG 6
+
+#define CH_COUNT 5
+#define CH_RX_RING 4096u
+#define CH_TX_RING 8192u
+
+static uint8_t s_rx_mem[CH_COUNT][CH_RX_RING];
+static uint8_t s_tx_mem[CH_COUNT][CH_TX_RING];
+static lwrb_t s_rx[CH_COUNT];
+static lwrb_t s_tx[CH_COUNT];
+
+void cdc_ports_init(void) {
+    for (size_t i = 0; i < CH_COUNT; i++) {
+        (void)lwrb_init(&s_rx[i], s_rx_mem[i], sizeof(s_rx_mem[i]));
+        (void)lwrb_init(&s_tx[i], s_tx_mem[i], sizeof(s_tx_mem[i]));
+    }
+}
+
+static void drain_config(void) {
+    uint8_t tmp[64];
+
+    while (tud_cdc_n_available(CDC_ITF_CFG)) {
+        uint32_t n = tud_cdc_n_read(CDC_ITF_CFG, tmp, sizeof(tmp));
+        if (n == 0) {
+            break;
+        }
+        cfg_port_feed(tmp, n);
+    }
+}
+
+static void poll_channel(size_t idx) {
+    uint8_t itf = (uint8_t)(CDC_ITF_CH_BASE + idx);
+
+    /* USB -> channel RX ring, writing straight into the linear free block. */
+    while (tud_cdc_n_available(itf)) {
+        lwrb_sz_t space = lwrb_get_linear_block_write_length(&s_rx[idx]);
+        if (space == 0) {
+            break; /* ring full: leave data in the TinyUSB FIFO */
+        }
+        uint8_t *dst = lwrb_get_linear_block_write_address(&s_rx[idx]);
+        uint32_t n = tud_cdc_n_read(itf, dst, (uint32_t)space);
+        if (n == 0) {
+            break;
+        }
+        lwrb_advance(&s_rx[idx], n);
+    }
+
+    /* P1 loopback: RX ring -> TX ring. P2 replaces this with WMP routing. */
+    while (lwrb_get_full(&s_rx[idx]) > 0) {
+        lwrb_sz_t n = lwrb_get_linear_block_read_length(&s_rx[idx]);
+        const void *src = lwrb_get_linear_block_read_address(&s_rx[idx]);
+        lwrb_sz_t written = lwrb_write(&s_tx[idx], src, n);
+        lwrb_skip(&s_rx[idx], written);
+        if (written < n) {
+            break; /* TX ring full */
+        }
+    }
+
+    /* TX ring -> USB, zero-copy from the linear block. */
+    while (lwrb_get_full(&s_tx[idx]) > 0) {
+        lwrb_sz_t n = lwrb_get_linear_block_read_length(&s_tx[idx]);
+        void *src = lwrb_get_linear_block_read_address(&s_tx[idx]);
+        uint32_t written = tud_cdc_n_write(itf, src, (uint32_t)n);
+        if (written == 0) {
+            break;
+        }
+        lwrb_skip(&s_tx[idx], written);
+        if (written < n) {
+            break;
+        }
+    }
+    tud_cdc_n_write_flush(itf);
+}
+
+void cdc_ports_poll(void) {
+    drain_config();
+    for (size_t i = 0; i < CH_COUNT; i++) {
+        poll_channel(i);
+    }
+    /* CDC_ITF_LOG is output-only. */
+}

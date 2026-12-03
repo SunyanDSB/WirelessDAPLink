@@ -773,6 +773,8 @@ protocol/
   src/
     wl_wmp.c            帧编解码、解析器、HELLO、TLV 的实现
 firmware/
+  third_party/
+    lwrb/               MIT 环形缓冲（RP2040 通道队列）
   rp2040/
     src/
       main.c            初始化 + 主循环

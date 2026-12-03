@@ -47,3 +47,4 @@ tools/                   辅助脚本
 - [协议草图](docs/protocol.md)
 - [帧协议详解](docs/frame-protocol.md)
 - [上电与联调步骤](docs/bringup.md)
+- [工程协作规则](CLAUDE.md)

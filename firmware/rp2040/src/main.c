@@ -3,48 +3,43 @@
 #include "pico/stdlib.h"
 #include "tusb.h"
 
-#include "log/usb_log.h"
+#include "cfg/cfg_port.h"
+#include "log/wl_log.h"
+#include "usb/cdc_ports.h"
 #include "wl_protocol.h"
 
 /*
- * RP2040 开发阶段固件：
- *   - 只通过 USB 与 PC 连接，不使用 UART。
- *   - 一个 CDC 作为日志口；日志只走这个口。
- *   - 自动下载：把日志口按 1200 baud 打开即可复位进 BOOTSEL
- *     （由 pico_usb_reset 提供），也可以用 picotool reboot -u。
- *   - 注意：首次烧录空白芯片仍需手动进入 BOOTSEL 一次。
+ * RP2040 固件（P1）：
+ *   - USB 复合设备：配置口 + 5 路通道 + 日志口 + CMSIS-DAP v2 + 复位接口。
+ *   - 配置口实现 GET_INFO / ACK；通道口暂时回环。
+ *   - 日志只走 CDC 日志口，使用 wl_log 分级输出。
+ *   - 自动下载：任意 CDC 1200 baud 或 picotool reboot -u -f。
  */
+
+extern volatile uint32_t g_wl_msos_requests;
 
 int main(void) {
     tud_init(0);
-    usb_log_init();
+    cdc_ports_init();
+    cfg_port_init();
+    wl_log_init();
 
-    absolute_time_t next = make_timeout_time_ms(1000);
-    uint32_t uptime_ms = 0;
     bool banner_sent = false;
 
     while (true) {
         tud_task();
+        cdc_ports_poll();
+        cfg_port_poll();
 
-        /* Print the banner once USB is configured, so it is not lost before
-         * the host can read the log port. */
         if (!banner_sent && tud_ready()) {
             banner_sent = true;
-            usb_log_printf("\r\n");
-            usb_log_printf("WirelessDAPLink RP2040 dev firmware\r\n");
-            usb_log_printf("USB  : VID:PID = 1209:0001, log CDC + reset interface\r\n");
-            usb_log_printf("log  : this CDC port (UART is not used)\r\n");
-            usb_log_printf("proto: WMP v%u, max payload %u\r\n",
-                           (unsigned)WL_PROTO_VER, (unsigned)WL_WMP_MAX_PAYLOAD);
-            usb_log_printf("reset: open this port at 1200 baud, or run picotool reboot -u -f\r\n");
-            usb_log_printf("\r\n");
-        }
-
-        if (time_reached(next)) {
-            next = delayed_by_ms(next, 1000);
-            uptime_ms += 1000;
-            usb_log_printf("[%lu ms] alive, usb=%s\r\n", (unsigned long)uptime_ms,
-                           tud_ready() ? "configured" : "idle");
+            WL_LOGI("boot", "WirelessDAPLink RP2040 firmware (P1)");
+            WL_LOGI("usb", "7 CDC + CMSIS-DAP v2 + reset, VID:PID 1209:0003");
+            WL_LOGI("usb", "ports: Config, Channel1..5, Log");
+            WL_LOGI("proto", "WMP v%u, max payload %u",
+                    (unsigned)WL_PROTO_VER, (unsigned)WL_WMP_MAX_PAYLOAD);
+            WL_LOGD("usb", "msos requests=%lu",
+                    (unsigned long)g_wl_msos_requests);
         }
     }
 }

@@ -48,6 +48,19 @@
                 "${workspaceFolder}/build/wireless_daplink_rp2040.uf2"
             ],
             "problemMatcher": []
+        },
+        {
+            "label": "Rename USB ports",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/../../tools/rename_rp2040_ports.ps1"
+            ],
+            "problemMatcher": []
         }
     ]
 }

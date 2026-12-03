@@ -71,7 +71,7 @@ protocol/include
 | 阶段 | 主要产物 | 出口判据（必须全部满足） | 参考工作量 |
 |---|---|---|---|
 | **P0** 协议定稿 | `wl_wmp.h`、`wl_types.h`、`wl_cfg.h`、`tests/protocol` | 单测通过；三份固件引用同一份头文件 | 3~5 人日 |
-| **P1** USB 复合设备 | RP2040 描述符、6 CDC、DAP WinUSB 接口 | Windows 出现 6 COM + CMSIS-DAP v2；拔插 20 次稳定 | 5~8 人日 |
+| **P1** USB 复合设备 | RP2040 描述符、7 CDC、DAP WinUSB 接口 | 6 业务 COM + 日志 COM + CMSIS-DAP v2；拔插 20 次稳定 | 5~8 人日 |
 | **P2** WMP + 假模块 | RP2040 UART/WMP、bridge UART/HELLO、`tools/fake_module.py` | 握手、能力协商、断线重连、扫描/绑定假流程通过 | 5~8 人日 |
 | **P3** 单节点串口 | bridge ESP-NOW、node ESP-NOW/UART、RP2040 串口通路 | 1 节点 8 KB/s 回环 10 分钟无断链 | 12~18 人日 |
 | **P3.5** SWD 引擎 | `wl_swd`、本地测试入口 | 目标板 IDCODE 正确，1 MHz 稳定 | 8~12 人日 |
@@ -208,7 +208,8 @@ P0 ──┬── P1 ── P2 ────────────────
 | `tools/usb_check.py` | P1 | 枚举 6 CDC + CMSIS-DAP 接口 | 输出接口清单 |
 | `tools/flash_rp2040.ps1` | P1 | 1200-baud 复位 + 复制 UF2 | 不按按键完成烧录 |
 | `tools/loopback.py` | P3 | 单路大数据回环与丢包计数 | 字节一致/计数正确 |
-| `tools/stress_5ch.py` | P4 | 5 路并发压力 | 10 分钟无断链 |
+| `tests/usb/test_5ch.py` | P1 | 5 路 USB 并发回环 | 字节一致 |
+| `tools/stress_5ch.py` | P4 | 5 路无线并发压力（待建） | 10 分钟无断链 |
 | `tools/dap_bench.py` | P5 | DAP 往返时延、包长、烧录耗时 | 写入 `bringup.md` |
 | `tools/remote_cfg.py` | P6 | 远端参数读写 | 参数生效并掉电保存 |
 

@@ -47,7 +47,7 @@ function Find-BootselVolume {
 function Find-DevCdcPort {
     $dev = Get-CimInstance Win32_PnPEntity |
         Where-Object {
-            $_.PNPDeviceID -match 'VID_1209&PID_0001' -and
+            $_.PNPDeviceID -match 'VID_1209&PID_' -and
             $_.Name -match '\(COM(\d+)\)'
         } |
         Select-Object -First 1
