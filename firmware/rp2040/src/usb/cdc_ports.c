@@ -6,17 +6,17 @@
 #include "tusb.h"
 
 #include "cfg/cfg_port.h"
+#include "config.h"
+#include "link/wmp_link.h"
 
 #define CDC_ITF_CFG 0
 #define CDC_ITF_CH_BASE 1
 #define CDC_ITF_LOG 6
 
 #define CH_COUNT 5
-#define CH_RX_RING 4096u
-#define CH_TX_RING 8192u
 
-static uint8_t s_rx_mem[CH_COUNT][CH_RX_RING];
-static uint8_t s_tx_mem[CH_COUNT][CH_TX_RING];
+static uint8_t s_rx_mem[CH_COUNT][WL_CDC_CH_RX_RING];
+static uint8_t s_tx_mem[CH_COUNT][WL_CDC_CH_TX_RING];
 static lwrb_t s_rx[CH_COUNT];
 static lwrb_t s_tx[CH_COUNT];
 
@@ -56,14 +56,22 @@ static void poll_channel(size_t idx) {
         lwrb_advance(&s_rx[idx], n);
     }
 
-    /* P1 loopback: RX ring -> TX ring. P2 replaces this with WMP routing. */
+    /* P2: channel RX ring -> SERIAL_DOWN via the WMP link. The link accepts at
+     * most one 512-byte chunk per frame, so loop until the ring is empty or
+     * the link queue is full (backpressure leaves data in the ring). */
     while (lwrb_get_full(&s_rx[idx]) > 0) {
         lwrb_sz_t n = lwrb_get_linear_block_read_length(&s_rx[idx]);
+        if (n > 512u) {
+            n = 512u;
+        }
         const void *src = lwrb_get_linear_block_read_address(&s_rx[idx]);
-        lwrb_sz_t written = lwrb_write(&s_tx[idx], src, n);
-        lwrb_skip(&s_rx[idx], written);
-        if (written < n) {
-            break; /* TX ring full */
+        size_t accepted = wmp_link_send_serial((uint8_t)(idx + 1u), src, n);
+        if (accepted == 0) {
+            break; /* link down or queue full */
+        }
+        lwrb_skip(&s_rx[idx], accepted);
+        if (accepted < n) {
+            break;
         }
     }
 
@@ -89,4 +97,11 @@ void cdc_ports_poll(void) {
         poll_channel(i);
     }
     /* CDC_ITF_LOG is output-only. */
+}
+
+size_t cdc_ports_channel_write(size_t idx, const uint8_t *data, size_t len) {
+    if (idx >= CH_COUNT || data == NULL || len == 0) {
+        return 0;
+    }
+    return lwrb_write(&s_tx[idx], data, len);
 }

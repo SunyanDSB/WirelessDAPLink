@@ -56,6 +56,7 @@ CMake 需要：
 
 | 路径 | 内容 | 阶段 |
 |---|---|---|
+| `src/config.h` | 板级引脚、WMP 串口参数、缓冲区与超时、日志级别、VID/PID | P2 |
 | `src/tusb_config.h` | TinyUSB 配置 | P1 |
 | `src/usb/usb_descriptors.c` | 设备/配置/字符串/BOS 描述符 | P1 |
 | `src/usb/ms_os_20.c` | MS OS 2.0 描述符集与厂商请求处理 | P1 |
@@ -111,7 +112,7 @@ CMake 需要：
    通知端点不发 `SERIAL_STATE`，空闲回 NAK。
 6. 配置口：`AA 55` 同步、`LEN ≤ 1024`、CRC16、半包/粘包；实现 `GET_INFO`（10 B）、`ACK`、未知命令回失败。
 7. 日志：`wl_log` 分级（`NONE/ERR/WRN/INF/DBG`），编译期 `WL_LOG_LEVEL` 过滤，默认 INFO；
-   只输出事件日志，日志 CDC 不做心跳；`-DWL_LOG_LEVEL=4` 打开 DEBUG。
+   只输出事件日志，日志 CDC 不做心跳；`config.h` 中把 `WL_LOG_LEVEL` 置 4 打开 DEBUG。
 8. 板级默认引脚（以硬件引脚表为准）：
 
    | 功能 | 引脚 |
@@ -156,17 +157,23 @@ CMake 需要：
 **实现要点**
 
 1. UART1：`uart_init(uart1, 3000000)`；`uart_set_hw_flow(uart1, true, true)`。
-   编译开关 `WL_WMP_FLOW`（默认 1）：用假模块联调且未接 CTS 时设为 0，避免 TX 被悬空 CTS 卡住。
-2. RX：两个 DMA 通道 ping-pong（各 512 B），`DREQ_UART1_RX`；完成中断里切换缓冲并重启。
-3. TX：单 DMA 通道 + 4 KB 环；无空间时等待，超时 10 ms 返回忙。
+   编译开关 `WL_WMP_FLOW`（在 `src/config.h`，默认 1）：用假模块联调且未接 CTS 时设为 0，
+   避免 TX 被悬空 CTS 卡住。
+2. RX：单 DMA 通道 + 1 KB 线性缓冲；主循环每轮读取 DMA 写指针，abort 后重新启动并把这段数据交给解析器。
+   （不采用「2×512 ping-pong + 完成中断」：小于一块的完整帧不能等下一块数据才被解析，否则空闲链路上的
+   `HELLO_ACK` 会滞留；3 Mbit/s 下 UART 32 B FIFO 足以覆盖 abort/重启窗口。）
+3. TX：单 DMA 通道 + 4 KB 环；不忙等，环满时返回 0，由调用方下一轮重试（CDC 环保留未发出的数据）。
 4. WMP 解析：状态机找 `A5 5A`，校验 `LEN ≤ 1024`、CRC；坏帧后移一字节重找。
    解析缓冲必须能容纳完整一帧（最大 10 + 1024 + 2 = 1036 B）。
 5. `HELLO` 状态机：
-   - 上电每 500 ms 发一次，最多 3 次；收到 `HELLO_ACK` 保存能力。
-   - 运行期模块每 1 s 发 `HEARTBEAT`；连续 3 次未收（3 s）判定模块丢失，重新握手。
+   - 上电每 500 ms 发一次，共 3 次；之后按 1 s 间隔慢速重试，直到收到模块 HELLO 或 HELLO_ACK。
+   - 收到 `HELLO`（同 TYPE，方向区分）保存能力并回一发 HELLO；模块重启后再次收到按重建链路处理。
+   - 运行期任何有效模块帧都刷新存活；超过 `max(link_timeout_ms, 1.5 × status_period_ms)`
+     （默认 1.5 s）收不到任何帧则判定模块丢失、重新握手。
 6. 能力保存：`max_payload`、`addr_len`、`link_timeout_ms`、`status_period_ms`、`caps`。
 7. 配置口桥接：`DISCOVER_REQ`、`BIND_REQ`、`UNBIND_REQ` 转发；未收到应答时 2 s 超时回 `ACK(3)`。
-8. 队列：WMP 发送环按帧排队，串口帧与 DAP 帧分队列，DAP 优先。
+8. 队列：控制帧（HELLO、配置请求）走 2 槽高优先级队列，串口帧走 4 KB 长度前缀环；
+   发送时先控制后串口。DAP 帧在 P5 加入高优先级队列。
 
 **假模块**：`tools/fake_module.py`
 
@@ -296,7 +303,7 @@ CMake 需要：
 - USB 中断只搬运数据与 ACK，不做 CRC、不写 Flash、不发新请求。
 - Flash 擦写期间 USB 可能丢包，安排在无 DAP 会话时执行。
 - 所有共享状态只在主循环修改；中断只置标志或入队。
-- 内存预算：6 通道环 72 KB、DAP 缓冲 8 KB、WMP 环 6 KB、栈 8 KB，总计 < 100 KB（SRAM 264 KB）。
+- 内存预算：6 通道环 72 KB、DAP 缓冲 8 KB、WMP 收发与解析缓冲约 20 KB、栈 8 KB，总计 < 110 KB（SRAM 264 KB）。
 
 ---
 

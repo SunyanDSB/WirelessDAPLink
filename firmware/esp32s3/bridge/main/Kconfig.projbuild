@@ -1,0 +1,38 @@
+menu "WirelessDAPLink bridge"
+
+    config WL_UART_BAUD
+        int "WMP UART baud rate"
+        default 3000000
+
+    config WL_UART_FLOW
+        bool "WMP UART hardware flow control (CTS/RTS)"
+        default y
+        help
+            Turn off when the peer has no CTS wired; otherwise TX can stall.
+
+    config WL_UART_TX_GPIO
+        int "WMP UART TX GPIO"
+        default 17
+
+    config WL_UART_RX_GPIO
+        int "WMP UART RX GPIO"
+        default 18
+
+    config WL_UART_CTS_GPIO
+        int "WMP UART CTS GPIO"
+        default 15
+        
+    config WL_UART_RTS_GPIO
+        int "WMP UART RTS GPIO"
+        default 16
+
+
+    config WL_BRIDGE_LOOPBACK
+        bool "P2 loopback with fake nodes (no ESP-NOW)"
+        default y
+        help
+            Answers DISCOVER/BIND/UNBIND with fake node data and echoes
+            SERIAL_DOWN back as SERIAL_UP. Turn off once the ESP-NOW
+            profile is implemented in P3.
+
+endmenu

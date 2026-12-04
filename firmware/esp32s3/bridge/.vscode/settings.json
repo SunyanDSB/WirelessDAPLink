@@ -6,5 +6,7 @@
         "--background-index",
         "--completion-style=detailed"
     ],
-    "idf.currentSetup": "/home/dai/esp/v5.5.4/esp-idf"
+    "idf.currentSetup": "/home/dai/esp/v5.5.4/esp-idf",
+    "idf.port": "/dev/ttyUSB0",
+    "idf.flashType": "UART"
 }

@@ -31,10 +31,10 @@ cmake --build build
 
 - VID:PID：`1209:0003`（pid.codes，开发用）
 - 日志：`wl_log` 分级输出到日志 CDC，不使用 UART、不输出心跳
-- 日志级别：默认 INFO；`cmake -DWL_LOG_LEVEL=4` 打开 DEBUG
+- 日志级别：默认 INFO；`src/config.h` 中把 `WL_LOG_LEVEL` 改为 `4` 打开 DEBUG
 - 自动下载：任意 CDC 1200 baud → BOOTSEL
-- 配置口：`GET_INFO` / `ACK`
-- 通道口：P1 暂时回环，P2 接入 WMP
+- 配置口：`GET_INFO` / `ACK`，`SCAN_START` / `BIND` / `UNBIND` 转发到 WMP
+- 通道口：P2 起走 WMP（`SERIAL_DOWN` / `SERIAL_UP`），不再本地回环
 - 首次烧录空白芯片仍需 BOOTSEL 一次
 
 > 7 个 CDC + DAP 用满 15 个 IN 端点；发布构建如果要保留日志口，

@@ -1,2 +1,7 @@
 # Target: esp32s3 (select with: idf.py set-target esp32s3)
-# TODO: bridge-specific project configuration
+
+# ESP-NOW peer limits and task placement (P3), fixed per plan-bridge.md.
+CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM=6
+CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
+CONFIG_FREERTOS_UNICORE=n
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

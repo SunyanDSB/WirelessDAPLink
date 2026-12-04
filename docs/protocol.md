@@ -116,6 +116,8 @@ P0 冻结三层协议：
 | 4 | `NODE_OTA` | 只能 USB 升级节点 |
 | 5 | `LINK_EVENT` | v1 要求必须有 |
 
+RP2040 发出的 HELLO 只作握手应答，`profile_id` 与 `addr_len` 填 0，能力以模块的 HELLO 为准。
+
 ### 1.5 DISCOVER_RPT
 
 ```text

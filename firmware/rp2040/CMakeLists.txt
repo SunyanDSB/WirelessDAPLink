@@ -27,7 +27,7 @@ project(wireless_daplink_rp2040 C CXX ASM)
 
 pico_sdk_init()
 
-set(WL_LOG_LEVEL 3 CACHE STRING "Log level: 0 none, 1 error, 2 warn, 3 info, 4 debug")
+# Board, link and logging tunables live in src/config.h.
 
 add_executable(wireless_daplink_rp2040
     src/main.c
@@ -36,6 +36,9 @@ add_executable(wireless_daplink_rp2040
     src/usb/dap_winusb.c
     src/usb/cdc_ports.c
     src/cfg/cfg_port.c
+    src/link/wmp_uart.c
+    
+    src/link/wmp_link.c
     src/log/wl_log.c
     src/log/usb_log.c
 
@@ -50,7 +53,6 @@ target_include_directories(wireless_daplink_rp2040 PRIVATE
 )
 
 target_compile_definitions(wireless_daplink_rp2040 PRIVATE
-    WL_LOG_LEVEL=${WL_LOG_LEVEL}
     # Single-core use: Cortex-M0+ has no LDREX/STREX, so avoid C11 atomics.
     LWRB_DISABLE_ATOMIC=1
     # 1200-baud touch -> BOOTSEL, no button press
@@ -65,6 +67,8 @@ target_compile_definitions(wireless_daplink_rp2040 PRIVATE
 
 target_link_libraries(wireless_daplink_rp2040
     pico_stdlib
+    hardware_uart
+    hardware_dma
     tinyusb_device
     pico_usb_reset
     pico_unique_id

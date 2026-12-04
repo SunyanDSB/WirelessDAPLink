@@ -20,8 +20,7 @@
 #include "pico/unique_id.h"
 #include "pico/usb_reset.h"
 
-#define WL_USB_VID 0x1209 /* pid.codes (development only) */
-#define WL_USB_PID 0x0003 /* pid.codes test PID (development only) */
+#include "config.h"
 
 volatile uint32_t g_wl_msos_requests;
 

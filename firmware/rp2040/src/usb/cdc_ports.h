@@ -7,11 +7,18 @@
  *   instance 1..5 channel 1..5
  *   instance 6    log port
  *
- * P1 uses a per-channel loopback so the USB path can be verified before the
- * WMP link exists. P2 replaces the loopback with the WMP route.
+ * Channel bytes are routed through the WMP link (P2): USB OUT feeds
+ * SERIAL_DOWN frames, SERIAL_UP frames are written back to the matching
+ * channel's TX ring.
  */
+
+#include <stddef.h>
+#include <stdint.h>
 
 void cdc_ports_init(void);
 void cdc_ports_poll(void);
+
+/* Append uplink bytes to channel idx (0..4); returns the bytes accepted. */
+size_t cdc_ports_channel_write(size_t idx, const uint8_t *data, size_t len);
 
 #endif

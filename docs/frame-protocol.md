@@ -202,6 +202,9 @@ payload：会话 1、子序号 0、标志 0、DAP 报文 `02 00`（`DAP_Connect`
 
 解码方接受 `LEN >= 14`，忽略尾部；当前编码固定 14。
 
+RP2040 发出的 `HELLO` 仅作握手：`profile_id` 与 `addr_len` 填 `0`，能力一律以模块的
+`HELLO` 为准；模块解码时不得用这两个字段判断对端。
+
 #### 3.1.1 能力位
 
 | 位 | 名称 | 含义 | 缺失时 |
@@ -224,7 +227,7 @@ payload：会话 1、子序号 0、标志 0、DAP 报文 `02 00`（`DAP_Connect`
 
 - 模块 → RP2040：每 `status_period_ms` 一次。
 - 节点 → 模块：v1 profile 用 500 ms。
-- RP2040 连续 3 次未收到视为模块丢失。
+- RP2040 超过 `max(link_timeout_ms, 1.5 × status_period_ms)`（默认 1.5 s）未收到任何模块帧即视为丢失。
 
 ### 3.3 DISCOVER_REQ / DISCOVER_RPT（`0x03` / `0x04`）
 
@@ -535,7 +538,7 @@ RP2040                      模块
    |<--- HEARTBEAT (1s) -----|
 ```
 
-RP2040 每 500 ms 重发 HELLO，最多 3 次；模块连续 3 次心跳丢失则重新握手。
+RP2040 每 500 ms 重发 HELLO 共 3 次，之后每秒重试一次；超过 1.5 s 收不到任何模块帧则重新握手。
 
 ### 7.2 发现与绑定
 

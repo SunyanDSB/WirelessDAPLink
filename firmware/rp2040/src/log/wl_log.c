@@ -7,8 +7,6 @@
 
 #include "log/usb_log.h"
 
-#define WL_LOG_LINE_MAX 160
-
 void wl_log_init(void) {
     usb_log_init();
 }

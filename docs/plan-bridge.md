@@ -96,10 +96,12 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
    约束：避开 19/20（USB）、26~32（Flash/PSRAM）、0/3/45/46（strapping）。
 2. 初始化顺序：`uart_param_config` → `uart_set_pin` →
    `uart_set_hw_flow_ctrl(UART_NUM_1, UART_HW_FLOWCTRL_CTS_RTS, 0)` →
-   `uart_driver_install(UART_NUM_1, 4096, 4096, 20, &event_queue, 0)`。
+   `uart_driver_install(UART_NUM_1, 4096, 0, 0, NULL, 0)`（不启用 UART 事件队列，
+   由 RX 任务读驱动环形缓冲）。
    Kconfig `CONFIG_WL_UART_FLOW`（默认 y）：联调未接 CTS 时关闭，避免发送被阻塞。
 3. 接收任务 `uart_rx_task`：读 512 B 块，喂 WMP 解析器；解析器需缓存完整一帧
-   （最大 1036 B）；解析结果投递给 `route` 或 `wmp`。
+   （最大 1036 B）；解析结果投递给 `wmp` 分发。
+   发送任务 `uart_tx_task`：从 4 KB 流缓冲取出并写 UART；`wmp_send` 只入缓冲，超时 10 ms 返回失败。
 4. `HELLO_ACK` 字段：
 
    | 字段 | 值 |
@@ -117,7 +119,9 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
    没有应用层序号，无法可靠地把结果对应到具体帧；DAP 重传由 RP2040 超时兜底。
    P6 实现 OTA 后再置位 `NODE_OTA`。
 5. 模块状态 `HEARTBEAT`：每 `status_period_ms` 发一次，带队列水位与 WiFi 状态。
-6. 回环模式：Kconfig `CONFIG_WL_BRIDGE_LOOPBACK`，把收到的帧原样回发，用于 P2 联调。
+6. 回环模式：Kconfig `CONFIG_WL_BRIDGE_LOOPBACK`（P2 默认 y）。除把收到的帧原样回发外，
+   还回假节点结果（`DISCOVER_RPT` × 5、`BIND_RSP`、`UNBIND_RSP`、`NODE_EVENT`）并把
+   `SERIAL_DOWN` 回显为 `SERIAL_UP`，用于没有 ESP-NOW 时与 RP2040 联调；P3 起默认关闭。
 
 **验收**
 

@@ -4,16 +4,20 @@
 #include "tusb.h"
 
 #include "cfg/cfg_port.h"
+#include "link/wmp_link.h"
+#include "link/wmp_uart.h"
 #include "log/wl_log.h"
 #include "usb/cdc_ports.h"
 #include "wl_protocol.h"
 
 /*
- * RP2040 固件（P1）：
- *   - USB 复合设备：配置口 + 5 路通道 + 日志口 + CMSIS-DAP v2 + 复位接口。
- *   - 配置口实现 GET_INFO / ACK；通道口暂时回环。
- *   - 日志只走 CDC 日志口，使用 wl_log 分级输出。
- *   - 自动下载：任意 CDC 1200 baud 或 picotool reboot -u -f。
+ * RP2040 firmware (P2):
+ *   - USB composite: config port + 5 channels + log port + CMSIS-DAP v2 + reset.
+ *   - Config port: GET_INFO/ACK plus SCAN/BIND/UNBIND forwarded over WMP.
+ *   - Channels: USB bytes become SERIAL_DOWN frames on UART1; SERIAL_UP frames
+ *     are written back to the matching channel.
+ *   - WMP link: HELLO handshake, heartbeat supervision, capability negotiation.
+ *   - Logs only on the CDC log port, leveled through wl_log.
  */
 
 extern volatile uint32_t g_wl_msos_requests;
@@ -23,6 +27,8 @@ int main(void) {
     cdc_ports_init();
     cfg_port_init();
     wl_log_init();
+    wmp_link_init();
+    wmp_uart_init();
 
     bool banner_sent = false;
 
@@ -30,10 +36,12 @@ int main(void) {
         tud_task();
         cdc_ports_poll();
         cfg_port_poll();
+        wmp_uart_poll();
+        wmp_link_poll();
 
         if (!banner_sent && tud_ready()) {
             banner_sent = true;
-            WL_LOGI("boot", "WirelessDAPLink RP2040 firmware (P1)");
+            WL_LOGI("boot", "WirelessDAPLink RP2040 firmware (P2)");
             WL_LOGI("usb", "7 CDC + CMSIS-DAP v2 + reset, VID:PID 1209:0003");
             WL_LOGI("usb", "ports: Config, Channel1..5, Log");
             WL_LOGI("proto", "WMP v%u, max payload %u",

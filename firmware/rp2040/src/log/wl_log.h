@@ -6,20 +6,18 @@
  * WS_LOG. Output goes to the USB log CDC (usb_log backend), never to UART.
  *
  * Levels are numeric macros so the preprocessor can compile out calls below
- * WL_LOG_LEVEL. Default is INFO; set CMake -DWL_LOG_LEVEL=4 for DEBUG.
+ * WL_LOG_LEVEL. The level is set in src/config.h (default INFO).
  */
 
 #include <stdint.h>
+
+#include "config.h"
 
 #define WL_LOG_NONE 0
 #define WL_LOG_ERR 1
 #define WL_LOG_WRN 2
 #define WL_LOG_INF 3
 #define WL_LOG_DBG 4
-
-#ifndef WL_LOG_LEVEL
-#define WL_LOG_LEVEL WL_LOG_INF
-#endif
 
 void wl_log_init(void);
 void wl_log_write(char letter, const char *tag, const char *fmt, ...)
