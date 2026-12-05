@@ -14,4 +14,7 @@ void cfg_port_poll(void);
 /* WMP frames addressed to the host: scan reports and bind/unbind responses. */
 void cfg_port_on_wmp_frame(const wl_frame_t *frame);
 
+/* Push one CH_STATUS_RPT for a channel (device-initiated, no PC request). */
+void cfg_port_notify_channel(uint8_t channel);
+
 #endif

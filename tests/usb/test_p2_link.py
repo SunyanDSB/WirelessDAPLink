@@ -262,18 +262,17 @@ def main():
             if cmd != CFG_SCAN_RESULT:
                 continue
             results.append((seq, data))
-            if len(data) > 1 + data[0] + 1:
-                flags = data[1 + data[0] + 1]
-                if flags & 0x02:
-                    last_seen = True
-                    break
+            # Config SCAN_RESULT: last, MAC(6), rssi, bound, bound_ch, name_len.
+            if data and (data[0] & 0x01):
+                last_seen = True
+                break
         check("scan returns 5 results", len(results) == 5,
               f"{len(results)} results")
         check("scan result carries last flag", last_seen)
         check("scan results echo seq", all(seq == 1 for seq, _ in results))
 
-        # BIND channel 1 to the fake node MAC.
-        cfg.send(CFG_BIND, 2, bytes([1, 6, 0x02, 0, 0, 0, 0, 1]))
+        # BIND channel 1 to the fake node MAC (config payload: channel + MAC).
+        cfg.send(CFG_BIND, 2, bytes([1, 0x02, 0, 0, 0, 0, 1]))
         deadline = time.monotonic() + 3
         ack = None
         while time.monotonic() < deadline:

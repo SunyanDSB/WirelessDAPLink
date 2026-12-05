@@ -22,12 +22,16 @@
 
 | 项 | 值 |
 |---|---|
-| SDK | Pico SDK 2.3.1（`C:/Users/DAI/.pico-sdk/sdk/2.3.1`） |
+| SDK | Pico SDK 2.3.1（默认由官方 VS Code 扩展管理：`~/.pico-sdk/sdk/2.3.1`） |
 | TinyUSB | SDK 内置 0.18.0 |
-| 工具链 | arm-none-eabi 15_2_Rel1 |
+| 工具链 | arm-none-eabi 15_2_Rel1（扩展管理：`~/.pico-sdk/toolchain/15_2_Rel1`） |
+| picotool | 2.3.1（扩展管理：`~/.pico-sdk/picotool/2.3.1/picotool`） |
 | 语言 | C11（默认）；C++17 仅限局部自包含应用层 |
 | 构建 | CMake + Ninja，Windows 原生 |
 | 产物 | `build/wireless_daplink_rp2040.uf2` |
+
+三个路径由官方扩展写入 `~/.pico-sdk/cmake/pico-vscode.cmake`，`CMakeLists.txt` 自动 include。
+不想用扩展时，把 `local.cmake.example` 复制为 `local.cmake`（不入库）并改路径，它会覆盖扩展设置。
 
 ```powershell
 cmake -S firmware/rp2040 -B firmware/rp2040/build -G Ninja

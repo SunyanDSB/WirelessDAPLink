@@ -10,3 +10,5 @@
 #include "wl_types.h"
 #include "wl_wmp.h"
 #include "wl_cfg.h"
+#include "wl_air.h"
+#include "wl_keys.h"

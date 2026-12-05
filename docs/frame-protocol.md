@@ -637,3 +637,65 @@ DAP 是 64 B 小包的热路径，固定头 + 不透明报文最省；TLV 只用
 
 **Q：32 位字段为什么不用结构体直接发送？**
 避免编译器 padding 和不同架构的字节序差异。所有多字节字段都通过 `wl_put_*le` / `wl_get_*le` 显式序列化。
+
+---
+
+## 11. 空口帧（ESP-NOW profile）
+
+bridge 与 node 之间的 ESP-NOW 载荷有两种，靠前两个字节区分：
+
+| 载荷开头 | 类型 | 说明 |
+|---|---|---|
+| `A5 5A` | WMP 帧 | 数据面：`SERIAL_DOWN` / `SERIAL_UP` / `MODE_SET` 等原样承载 |
+| `C3 3C` | 空口控制帧 | 发现、配对、心跳 |
+
+### 11.1 控制帧布局
+
+```text
+偏移  长度  字段
+0     2     SYNC = C3 3C
+2     1     VER  = 0x01
+3     1     TYPE
+4     1     LEN  （载荷字节数，0..64）
+5     LEN   PAYLOAD
+5+LEN 2     CRC16（小端，CRC-16/CCITT-FALSE，覆盖 SYNC 到载荷末尾）
+```
+
+实现：`protocol/include/wl_air.h`、`protocol/src/wl_air.c`。
+
+### 11.2 类型
+
+| TYPE | 名称 | 方向 | 载荷 |
+|---|---|---|---|
+| `0x01` | `ANNOUNCE` | node → 广播 | 8 B：proto_ver、model、fw_ver(2, LE)、caps、保留(3) |
+| `0x02` | `PAIR_ASSIGN` | bridge → node | 4 B：node_id、channel、保留(2) |
+| `0x03` | `PAIR_ACK` | node → bridge | 2 B：node_id、status |
+| `0x04` | `PAIR_CLEAR` | bridge → node | 无 |
+| `0x05` | `HEARTBEAT` | node → bridge | 4 B：state、queue_pct、丢弃计数(2, **大端**) |
+
+- `ANNOUNCE`、`PAIR_ASSIGN`、`PAIR_ACK` 不加密（双方尚无加密上下文）。
+- `HEARTBEAT` 与数据帧使用派生 LMK 单播加密。
+- ESP-NOW 的源 MAC 由 `esp_now_recv_info_t` 提供，不重复放进载荷。
+
+### 11.3 密钥派生
+
+```text
+PMK = HMAC-SHA256(product_key, "WL-PMK")[0:16]
+LMK = HMAC-SHA256(product_key, "WL-LMK" || node_mac)[0:16]
+```
+
+`product_key` 开发期使用 `protocol/include/wl_keys.h` 中的占位值，量产前必须替换；
+bridge 与 node 必须使用同一份值，RP2040 不参与派生。
+
+### 11.4 配对时序（加密切换）
+
+```text
+bridge                                  node
+  | PAIR_ASSIGN (明文) ------------------>|
+  |<---------------- PAIR_ACK (明文) -----|
+  | 收到 ACK 后 mod_peer(encrypt)         | 等 esp_now_send 完成回调后 mod_peer(encrypt)
+  |<---------------- HEARTBEAT (加密) ----|
+  | BIND_RSP(ok, node_id) 给 RP2040       |
+```
+
+任何一方在对方准备好之前切换加密都会丢包，所以 node 必须先等 `PAIR_ACK` 的发送完成。

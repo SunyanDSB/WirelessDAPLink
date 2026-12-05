@@ -6,9 +6,28 @@
 
 ### 1.1 环境
 
-1. 用 Pico VS Code 扩展打开 `firmware/rp2040`。
-2. 选择 Pico SDK 2.3.1 / 工具链 15_2_Rel1。
-3. 编译产物：`build/wireless_daplink_rp2040.uf2`。
+默认使用官方 Pico VS Code 扩展管理的 SDK 与工具链：
+
+| 项 | 路径 |
+|---|---|
+| Pico SDK 2.3.1 | `C:\Users\<用户>\.pico-sdk\sdk\2.3.1` |
+| ARM GNU 15.2.rel1 | `C:\Users\<用户>\.pico-sdk\toolchain\15_2_Rel1` |
+| picotool 2.3.1 | `C:\Users\<用户>\.pico-sdk\picotool\2.3.1\picotool` |
+
+扩展把它自己的 `pico-vscode.cmake` 写进 `~/.pico-sdk/cmake/`，`CMakeLists.txt` 里的
+`DO NOT EDIT` 段会自动 include。
+
+```powershell
+cmake -S firmware/rp2040 -B firmware/rp2040/build -G Ninja
+cmake --build firmware/rp2040/build
+```
+
+> 这些文件归扩展管理：卸载扩展时它的 post-uninstall 脚本会删掉它们（2026-12-05 发生过一次，
+> 因为误点了卸载）。
+>
+> 想避开这个风险，可以复制 `firmware/rp2040/local.cmake.example` 为 `local.cmake` 并写入自己的
+> SDK 路径（例如 `D:\Env\Pico\...`）。`local.cmake` 已在 `.gitignore` 中，且会在扩展设置之后
+> 覆盖路径。`D:\Env\Pico` 目前保留着同样版本的工具，未启用。
 
 ### 1.2 P1/P2 固件行为
 
@@ -206,8 +225,8 @@ I (...) link: module up: profile 1, nodes 5, addr_len 6, payload 1024, timeout 1
 
 ## 2. ESP32-S3 bridge
 
-P2 已实现 UART1 WMP 承载、HELLO 握手、心跳和回环假节点，**编译通过，未上板**
-（还没有 ESP32-S3 开发板）。
+P2 的 WMP 承载已与 RP2040 实测通过；P3 补上 ESP-NOW、发现、配对与路由，
+回环模式改为默认关闭。
 
 ### 2.1 构建（WSL）
 
@@ -215,6 +234,7 @@ P2 已实现 UART1 WMP 承载、HELLO 握手、心跳和回环假节点，**编�
 . /home/dai/.espressif/tools/activate_idf_v5.5.4.sh
 cd /mnt/d/Code/WirelessDAPLink/firmware/esp32s3/bridge
 idf.py -B /home/dai/build/wl_bridge build
+idf.py -B /home/dai/build/wl_bridge -p /dev/ttyUSB0 flash
 ```
 
 ### 2.2 行为
@@ -224,21 +244,106 @@ idf.py -B /home/dai/build/wl_bridge build
 | UART1 | TX GPIO17、RX GPIO18、RTS GPIO16、CTS GPIO15，3 Mbit/s |
 | 流控 | `CONFIG_WL_UART_FLOW` 默认 y；对端没接 CTS 时关闭 |
 | 握手 | 上电每秒发 HELLO，收到 RP2040 HELLO 后每秒发 HEARTBEAT |
-| 回环 | `CONFIG_WL_BRIDGE_LOOPBACK` 默认 y：扫描回 5 个假节点，绑定/解绑回成功，串口回显 |
-| 控制台 | USB Serial/JTAG |
+| 无线 | `CONFIG_WL_RADIO_CHANNEL` 默认 6；ESP-NOW v2，最多 5 个加密 peer |
+| 发现 | 常驻监听 `ANNOUNCE`，缓存 16 条 / 3 s，扫描时转 `DISCOVER_RPT` |
+| 配对 | `BIND_REQ` → `PAIR_ASSIGN`（不加密）→ 节点 `PAIR_ACK` → 双方切加密 → 加密心跳确认 → `BIND_RSP` |
+| 存活 | 节点每 500 ms 加密心跳；1.5 s 未收到发 `NODE_EVENT(offline)` |
+| 回环 | `CONFIG_WL_BRIDGE_LOOPBACK` 默认 n；仅 P2 联调用 |
 
 ### 2.3 上板
 
 1. `idf.py -p <PORT> -B /home/dai/build/wl_bridge flash`。
-2. 接 UART1 四线到 RP2040，日志确认 `host HELLO received`。
-3. P3 开始前把回环关掉：`idf.py menuconfig` → WirelessDAPLink bridge → 取消 loopback。
+2. 接 UART1 四线到 RP2040（TX/RX、RTS/CTS 交叉，见 1.8 节），日志确认 `host HELLO received`。
+3. 确认回环已关闭：`idf.py menuconfig` → WirelessDAPLink bridge → Loopback 不勾选。
+
+### 2.4 已验证（2026-12-05，无节点）
+
+- RP2040 与 P3 bridge 握手正常：bridge 复位后 RP2040 先报 `module lost`（1500 ms），
+  随后 `module up: profile 1, nodes 5, addr_len 6, payload 1024, timeout 1500 ms,
+  period 1000 ms, caps 0x0027`。
+- 配置口 `GET_INFO` 正常。
+- 空网络 `SCAN_START`：2 s 后静默结束（无节点时不发终止报告，属预期）。
+- 对不存在的 MAC 绑定：bridge 等 `PAIR_ACK` 超时后回失败，RP2040 配置口收到
+  `ACK` 状态 `1`（失败），说明配对路径已实际执行。
+- **未验证**：真实节点的发现、配对、加密心跳与串口透传——见 3.5 节（2026-12-05 已完成）。
 
 ## 3. ESP32-S3 node
 
-1. WSL 中进入 `firmware/esp32s3/node`。
-2. `idf.py set-target esp32s3`。
-3. 编译并烧录到各远端节点。
-4. 确认节点 ID、信道、配对信息。
+P3 实现：ANNOUNCE 广播、配对、用户 UART 透传、加密心跳；配对信息写入 NVS。
+使用 4 MB Flash 与双 OTA 槽分区表（`partitions.csv`）。
+
+### 3.1 构建与烧录
+
+```bash
+. /home/dai/.espressif/tools/activate_idf_v5.5.4.sh
+cd /mnt/d/Code/WirelessDAPLink/firmware/esp32s3/node
+idf.py -B /home/dai/build/wl_node set-target esp32s3
+idf.py -B /home/dai/build/wl_node build
+idf.py -B /home/dai/build/wl_node -p <PORT> flash
+```
+
+### 3.2 引脚与行为
+
+| 项 | 内容 |
+|---|---|
+| 用户 UART | UART1，TX GPIO4、RX GPIO5，默认 115200 8N1（menuconfig 可改） |
+| 未配对 | 每秒广播 `ANNOUNCE`，固定信道 6 |
+| 配对 | 收到 `PAIR_ASSIGN` 后保存 node_id / bridge MAC / 信道，回 `PAIR_ACK`，等发送完成再切加密 |
+| 已配对 | 上电直接以加密 peer 上线，不再广播；心跳 500 ms |
+| 透传 | `SERIAL_DOWN` → UART TX；UART RX → `SERIAL_UP`；环满丢弃计数 |
+| 状态灯 | GPIO1（`CONFIG_WL_LED_GPIO`）：未连接常亮；已连接熄灭；每收到一次数据翻转，数据停止 300 ms 后回到熄灭；`CONFIG_WL_LED_ACTIVE_HIGH` 配极性，本板为**低电平点亮**（默认 n） |
+| 控制台 | UART0（板载 USB-UART，115200），便于和 bridge 一起看日志 |
+
+### 3.3 上板配对流程
+
+1. 节点单独上电，控制台出现 `unpaired, announcing on ch 6`。
+2. 在 PC 上对桥接设备绑定：配置口 `BIND_CHANNEL(通道, 节点 MAC)`（MAC 从扫描结果里取）。
+3. 节点日志出现 `PAIR_ASSIGN node N ch 6`、`paired, encrypted heartbeat starts now`。
+4. bridge 日志出现 `chN bound, encrypted heartbeat received`。
+5. RP2040 日志出现 `chN bound to node N`、`chN node N online`。
+
+### 3.4 单路回环
+
+把节点的用户 UART TX 与 RX 短接，然后：
+
+```powershell
+python tools/loopback.py --port COM51 --bytes 1048576
+python tools/loopback.py --port COM51 --rate-kbps 8 --seconds 600
+```
+
+P3 验收用 `tests/usb/test_p3_single.py` 更完整：它会先等通道上线，再跑回环，
+最后检查 `CH_STATUS_RPT` 的丢弃计数没有增长。
+
+```powershell
+python tests/usb/test_p3_single.py --channel 1 --rate-kbps 8 --seconds 600
+```
+
+验收时可按需要缩短时长：`--seconds 60` 跑一分钟。
+
+### 3.5 已验证（2026-12-05）
+
+bridge（`ttyUSB0`）+ 两块 ESP32-S3 中的一块做节点（`ttyUSB1`），RP2040 走 UART1。
+节点用户 UART（GPIO4/GPIO5）短接回环。
+
+| 检查 | 结果 |
+|---|---|
+| `ANNOUNCE` 发现 | 扫描返回节点 MAC `30:ed:a0:a1:e0:7c`，RSSI 约 -11 ~ -3 |
+| 配对 | `PAIR_ASSIGN` → `PAIR_ACK` → 加密切换 → 加密心跳，两侧日志一致 |
+| 在线状态 | RP2040 `CH_STATUS_RPT`：ch1 online，RSSI -12，绑定 1 / 在线 1 |
+| 双向心跳 | bridge 每秒给在线节点发空口心跳；节点显示 `bridge online` |
+| 串口透传 | 8 KB/s 跑 60 秒，491520 字节逐字节一致 |
+| 计数 | 节点 `down 491520 / up 491520 / drops 0 / tx_fail 0`；bridge `host_drop 0 / air_fail 0` |
+| 端到端文件传输 | 节点取消短接、用户 UART 接 USB 串口（`ttyACM0`）；PC → 通道 1 → node UART 发送 `wl_node.bin`（752480 B，10 KB/s），接收端 SHA-256 完全一致 |
+
+```text
+node:   state paired, bridge online, drops 0, down 491520, up 491520, tx_fail 0
+bridge: nodes: bound 1, online 1, host_drop 0, air_fail 0
+test:   sent 491520, recv 491520 in 59.94s (8.0 KB/s)  PASS
+```
+
+> 已知限制：bridge 的节点表只在 RAM。重启 bridge 后需要重新绑定；此时已配对的 node
+> 收不到明文 `PAIR_ASSIGN`，要先擦除节点配对信息（`idf.py erase-flash` 后重新烧录）。
+> 绑定表持久化与恢复属于 P4。
 
 ## 4. 联调
 
@@ -246,3 +351,36 @@ idf.py -B /home/dai/build/wl_bridge build
 2. 串口一对多收发。
 3. 选中一个节点进入 DAP，确认串口暂停。
 4. 退出 DAP，恢复串口。
+
+
+端到端文件传输的接收侧（WSL）：
+
+```bash
+stty -F /dev/ttyACM0 115200 raw -echo
+head -c 752480 /dev/ttyACM0 > /tmp/node_recv.bin
+sha256sum /tmp/node_recv.bin /home/dai/build/wl_node/wl_node.bin
+```
+
+发送侧在 Windows 上把 `wl_node.bin` 按 10 KB/s 写入 `WL Channel1` 端口。
+三个计数全部为 0：RP2040 `drops 0`、节点 `drops 0 / tx_fail 0`、bridge `host_drop 0 / air_fail 0`。
+
+### 3.6 空口吞吐（2026-12-05）
+
+节点用户 UART 接到支持高波特率的 USB 串口（COM8），发送 256 KB 测试文件并逐字节比对：
+
+| 请求速率 | 结果 |
+|---|---|
+| 20 / 30 / 40 / 60 / 80 / 90 / 100 / 120 / 160 / 200 KB/s | 全部字节一致 |
+
+实际速率由链路决定，请求值只是上限：
+
+| 节点用户 UART | 传输 | 实测 |
+|---|---|---|
+| 921600 | 752480 B | 10.3 s → **71 KB/s** |
+| 1500000 | 752480 B | 11.2 s → 约 66 KB/s（波动） |
+
+- 瓶颈是 ESP-NOW 空口（512 B 帧、1 Mbps、停等），不是 UART；再提高 UART 波特率没有收益。
+- 节点 `drops 0 / tx_fail 0`，bridge `host_drop 0 / air_fail 0`，全程无丢帧。
+- 节点用户 UART 为 **115200** 时上限约 11 KB/s，20 KB/s 以上必然丢数据；WCH-Link 的虚拟串口
+  波特率固定，不能用来做高速测试，ST-Link VCP 可以到 1.5 Mbaud。
+- 结论：P3 的 8 KB/s 设计目标留有约 8 倍余量。

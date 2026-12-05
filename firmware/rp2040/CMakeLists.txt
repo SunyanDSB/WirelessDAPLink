@@ -21,6 +21,10 @@ endif()
 
 set(PICO_BOARD pico CACHE STRING "Board type")
 
+# Machine-local tool paths (SDK, ARM toolchain, picotool). Untracked; see
+# local.cmake.example. Placed before the SDK import so the paths take effect.
+include(${CMAKE_CURRENT_LIST_DIR}/local.cmake OPTIONAL)
+
 include(pico_sdk_import.cmake)
 
 project(wireless_daplink_rp2040 C CXX ASM)

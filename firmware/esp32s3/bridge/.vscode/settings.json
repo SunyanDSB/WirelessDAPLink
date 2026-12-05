@@ -7,6 +7,6 @@
         "--completion-style=detailed"
     ],
     "idf.currentSetup": "/home/dai/esp/v5.5.4/esp-idf",
-    "idf.port": "/dev/ttyUSB0",
+    "idf.port": "/dev/ttyUSB1",
     "idf.flashType": "UART"
 }

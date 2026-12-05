@@ -1,4 +1,4 @@
-#include "uart_port.h"
+#include "link/uart_port.h"
 
 #include <string.h>
 
@@ -9,7 +9,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#include "wmp.h"
+#include "link/wmp.h"
 #include "wl_wmp.h"
 
 #define TAG "uart"

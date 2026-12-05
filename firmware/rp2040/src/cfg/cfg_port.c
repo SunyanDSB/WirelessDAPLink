@@ -24,6 +24,9 @@ static uint8_t s_pend_cmd;
 static uint8_t s_pend_seq;
 static uint32_t s_pend_start_ms;
 
+/* Device-originated reports (CH_STATUS_RPT) use their own counter. */
+static uint8_t s_rpt_seq;
+
 static uint32_t now_ms(void) {
     return to_ms_since_boot(get_absolute_time());
 }
@@ -31,6 +34,7 @@ static uint32_t now_ms(void) {
 void cfg_port_init(void) {
     s_len = 0;
     s_pend_kind = CFG_PEND_NONE;
+    s_rpt_seq = 0;
 }
 
 static void cfg_send(uint8_t cmd, uint8_t seq, const uint8_t *data,
@@ -65,6 +69,42 @@ static void cfg_send(uint8_t cmd, uint8_t seq, const uint8_t *data,
 static void cfg_ack(uint8_t seq, uint8_t status, uint8_t cmd) {
     uint8_t data[2] = {status, cmd};
     cfg_send(WL_CFG_RSP_ACK, seq, data, sizeof(data));
+}
+
+/* Channel whose stored address matches, or 0. */
+static uint8_t channel_of_addr(const uint8_t *addr, uint8_t addr_len) {
+    if (addr == NULL || addr_len == 0) {
+        return 0;
+    }
+    for (uint8_t ch = WL_CHANNEL_MIN; ch <= WL_CHANNEL_MAX; ch++) {
+        wl_ch_status_t st;
+        if (!wmp_link_ch_status(ch, &st) || st.state == WL_CFG_CH_UNBOUND) {
+            continue;
+        }
+        if (st.addr_len == addr_len && memcmp(st.addr, addr, addr_len) == 0) {
+            return ch;
+        }
+    }
+    return 0;
+}
+
+void cfg_port_notify_channel(uint8_t channel) {
+    wl_ch_status_t st;
+    if (!wmp_link_ch_status(channel, &st)) {
+        return;
+    }
+
+    /* CH_STATUS_RPT: channel, state, MAC(6), RSSI, drops (BE). */
+    uint8_t data[WL_CFG_STATUS_RPT_LEN];
+    data[0] = st.channel;
+    data[1] = st.state;
+    memset(data + 2, 0, 6);
+    memcpy(data + 2, st.addr, st.addr_len > 6 ? 6 : st.addr_len);
+    data[8] = (uint8_t)st.rssi;
+    data[9] = (uint8_t)((st.drops >> 8) & 0xFFu);
+    data[10] = (uint8_t)(st.drops & 0xFFu);
+
+    cfg_send(WL_CFG_RSP_STATUS, s_rpt_seq++, data, sizeof(data));
 }
 
 static void cfg_pend_start(uint8_t kind, uint8_t cmd, uint8_t seq) {
@@ -134,6 +174,8 @@ static void cfg_dispatch(uint8_t cmd, uint8_t seq, const uint8_t *data,
             cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
             return;
         }
+        WL_LOGI("cfg", "BIND ch%u, up=%d, pend=%u", (unsigned)channel,
+                (int)wmp_link_is_up(), (unsigned)s_pend_kind);
         if (!wmp_link_is_up()) {
             cfg_ack(seq, WL_CFG_ACK_NOT_ALLOWED, cmd);
             return;
@@ -143,6 +185,7 @@ static void cfg_dispatch(uint8_t cmd, uint8_t seq, const uint8_t *data,
             return;
         }
         if (!wmp_link_send_bind(channel, data + 1, (uint8_t)(len - 1u))) {
+            WL_LOGW("cfg", "BIND ch%u not queued", (unsigned)channel);
             cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
             return;
         }
@@ -172,6 +215,24 @@ static void cfg_dispatch(uint8_t cmd, uint8_t seq, const uint8_t *data,
             return;
         }
         cfg_pend_start(CFG_PEND_UNBIND, cmd, seq);
+        break;
+    }
+    case WL_CFG_CMD_GET_STATUS: {
+        if (len != 1) {
+            cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
+            return;
+        }
+        uint8_t channel = data[0];
+        if (channel == 0) {
+            for (uint8_t ch = WL_CHANNEL_MIN; ch <= WL_CHANNEL_MAX; ch++) {
+                cfg_port_notify_channel(ch);
+            }
+        } else if (channel >= WL_CHANNEL_MIN &&
+                   channel <= WL_CHANNEL_MAX) {
+            cfg_port_notify_channel(channel);
+        } else {
+            cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
+        }
         break;
     }
     default:
@@ -284,6 +345,37 @@ static bool discover_rpt_is_last(const wl_frame_t *f) {
     return (f->payload[flags_off] & 0x02u) != 0; /* bit1: last report */
 }
 
+/*
+ * WMP DISCOVER_RPT payload: addr_len, addr, rssi, flags, name_len, name.
+ * Config SCAN_RESULT (WirelessSerial 03): last, MAC(6), rssi, bound flag,
+ * bound channel, name_len (name omitted).
+ */
+static void send_scan_result(const wl_frame_t *f) {
+    if (f->len < 4) {
+        return;
+    }
+    uint8_t addr_len = f->payload[0];
+    if (addr_len == 0 || addr_len > WL_PHYS_ADDR_MAX ||
+        f->len < (uint16_t)(1u + addr_len + 3u)) {
+        return;
+    }
+
+    const uint8_t *addr = f->payload + 1;
+    uint8_t rssi = f->payload[1u + addr_len];
+    uint8_t flags = f->payload[2u + addr_len];
+
+    uint8_t out[WL_CFG_SCAN_RESULT_MIN_LEN];
+    out[0] = (uint8_t)((flags & 0x02u) ? 1u : 0u);
+    memset(out + 1, 0, 6);
+    memcpy(out + 1, addr, addr_len > 6 ? 6 : addr_len);
+    out[7] = rssi;
+    out[8] = (uint8_t)((flags & 0x01u) ? 1u : 0u);
+    out[9] = out[8] ? channel_of_addr(addr, addr_len) : 0u;
+    out[10] = 0; /* name omitted */
+
+    cfg_send(WL_CFG_RSP_SCAN_RESULT, s_pend_seq, out, sizeof(out));
+}
+
 void cfg_port_on_wmp_frame(const wl_frame_t *frame) {
     if (frame == NULL || frame->src != WL_ADDR_MODULE) {
         return;
@@ -295,7 +387,7 @@ void cfg_port_on_wmp_frame(const wl_frame_t *frame) {
             WL_LOGD("cfg", "scan report without pending scan");
             return;
         }
-        cfg_send(WL_CFG_RSP_SCAN_RESULT, s_pend_seq, frame->payload, frame->len);
+        send_scan_result(frame);
         if (discover_rpt_is_last(frame)) {
             WL_LOGI("cfg", "scan finished");
             cfg_pend_clear();
@@ -333,6 +425,14 @@ void cfg_port_poll(void) {
         return;
     }
     if ((uint32_t)(now_ms() - s_pend_start_ms) < WL_CFG_REQ_TIMEOUT_MS) {
+        return;
+    }
+
+    /* A scan reports "last" on the final entry; with no nodes announcing at
+     * all, no report arrives and the timeout is the normal end of the scan. */
+    if (s_pend_kind == CFG_PEND_SCAN) {
+        WL_LOGI("cfg", "scan finished with no results");
+        cfg_pend_clear();
         return;
     }
 

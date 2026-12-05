@@ -4,11 +4,17 @@
         {
             "label": "Compile Project",
             "type": "shell",
-            "command": "C:/Users/DAI/.pico-sdk/cmake/v4.3.4/bin/cmake.exe",
+            "command": "powershell",
             "args": [
-                "--build",
-                "${workspaceFolder}/build",
-                "-j"
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/../../tools/build_rp2040.ps1",
+                "-Source",
+                "${workspaceFolder}",
+                "-Build",
+                "${workspaceFolder}/build"
             ],
             "options": {
                 "cwd": "${workspaceFolder}"

@@ -76,16 +76,21 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 | 路径 | 内容 | 阶段 |
 |---|---|---|
 | `main/app_main.c` | 初始化、任务创建 | P3 |
-| `main/radio.c` | WiFi/ESP-NOW 初始化、PMK、信道 | P3 |
-| `main/pair.c` | `ANNOUNCE`、`PAIR_ASSIGN/ACK`、加密切换 | P3 |
-| `main/link.c` | 心跳、断链重连 | P3 |
-| `main/user_uart.c` | 用户 UART 驱动、参数、环 | P3 |
+| `main/radio/radio.c` | WiFi/ESP-NOW 初始化、PMK、信道 | P3 |
+| `main/radio/crypto.c` | PMK / LMK 派生（按自身 MAC） | P3 |
+| `main/net/pair.c` | `ANNOUNCE`、`PAIR_ASSIGN/ACK`、加密切换 | P3 |
+| `main/net/link.c` | WMP 分发、心跳、断链重连 | P3 |
+| `main/uart/user_uart.c` | 用户 UART 驱动、参数、环 | P3 |
+| `main/led/led.c` | 状态灯：未配对熄灭、已连接常亮、数据翻转（规则同 WS_RemoteEnd） | P3 |
+| `main/store/config.c` | NVS：node_id、bridge MAC、信道 | P3/P4 |
 | `main/swd/swd_bitbang.c` | SWD 时序 | P3.5 |
 | `main/swd/swd_dp_ap.c` | DP/AP 访问、错误重试 | P3.5 |
 | `main/dap/dap_cmd.c` | CMSIS-DAP 命令分发 | P5 |
 | `main/dap/dap_reorder.c` | 去重与按序执行 | P5 |
-| `main/config.c` | NVS、参数提交、恢复出厂 | P4/P6 |
 | `main/ota_client.c` | OTA 接收、校验、切换 | P6 |
+
+`main/` 下按职责分目录：`radio/`（ESP-NOW 与密钥）、`net/`（配对与链路）、`uart/`（用户串口）、
+`store/`（NVS）；跨目录引用带前缀，例如 `#include "net/pair.h"`。
 
 ---
 

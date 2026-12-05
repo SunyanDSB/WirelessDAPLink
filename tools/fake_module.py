@@ -240,12 +240,11 @@ class Module:
             self.send(T_DISCOVER_RPT, ADDR_MODULE, ADDR_HOST, payload)
 
     def on_bind(self, frame):
-        if len(frame.payload) < 2:
+        if len(frame.payload) < 7:
             return
         channel = frame.payload[0]
-        addr_len = frame.payload[1]
-        addr = frame.payload[2:2 + addr_len]
-        if channel < 1 or channel > 5 or len(addr) != addr_len:
+        addr = frame.payload[1:7]  # config BIND payload: channel + MAC(6)
+        if channel < 1 or channel > 5 or len(addr) != 6:
             self.send(T_BIND, ADDR_MODULE, ADDR_HOST, bytes([1, 0]))
             return
         node_id = channel

@@ -7,6 +7,19 @@
 | `test_5ch.py` | 5 路通道同时收发回环，校验字节一致性与吞吐 |
 | `test_p2_link.py` | P2 WMP 链路验收：握手、扫描、绑定、通道回显、断线重连 |
 | `test_wmp_throughput.py` | 5 路 WMP 吞吐：按目标速率灌数据并逐字节校验 |
+| `test_p3_single.py` | P3 单节点验收：等通道上线、回环校验、丢弃计数不增长 |
+
+## test_p3_single.py
+
+前提：通道已在空口完成配对；节点用户 UART 的 TX/RX 短接。脚本不做配对，
+只验证在线状态、透传和计数。
+
+```powershell
+python tests/usb/test_p3_single.py --channel 1
+python tests/usb/test_p3_single.py --channel 1 --rate-kbps 8 --seconds 600
+```
+
+第二条对应 P3 验收（8 KB/s 持续 10 分钟），结束后检查 `CH_STATUS_RPT` 的丢弃计数没有增加。
 
 ## test_wmp_throughput.py
 

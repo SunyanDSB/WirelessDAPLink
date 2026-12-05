@@ -1,0 +1,29 @@
+menu "WirelessDAPLink node"
+
+    config WL_USER_UART_TX_GPIO
+        int "User UART TX GPIO"
+        default 4
+
+    config WL_USER_UART_RX_GPIO
+        int "User UART RX GPIO"
+        default 5
+
+    config WL_USER_UART_BAUD
+        int "User UART baud rate"
+        default 115200
+
+    config WL_LED_GPIO
+        int "Status LED GPIO (-1 disables)"
+        range -1 48
+        default 1
+        help
+            Solid on when unpaired, off when connected, toggles on data.
+
+    config WL_LED_ACTIVE_HIGH
+        bool "Status LED is active high"
+        default n
+        help
+            Off (n) when the LED lights on a low GPIO level. The current node
+            board is active low.
+
+endmenu

@@ -115,7 +115,7 @@ def find_ports():
 
 def bind_channels(cfg, channels):
     for ch in range(1, channels + 1):
-        frame = bytes([ch, 6, 0x02, 0x00, 0x00, 0x00, 0x00, ch])
+        frame = bytes([ch, 0x02, 0x00, 0x00, 0x00, 0x00, ch])
         cfg.send(CFG_BIND, ch, frame)
         deadline = time.monotonic() + 2
         ok = False

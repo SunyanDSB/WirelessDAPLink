@@ -8,6 +8,7 @@
 #include "cfg/cfg_port.h"
 #include "config.h"
 #include "link/wmp_link.h"
+#include "wl_cfg.h"
 
 #define CDC_ITF_CFG 0
 #define CDC_ITF_CH_BASE 1
@@ -56,18 +57,38 @@ static void poll_channel(size_t idx) {
         lwrb_advance(&s_rx[idx], n);
     }
 
-    /* P2: channel RX ring -> SERIAL_DOWN via the WMP link. The link accepts at
-     * most one 512-byte chunk per frame, so loop until the ring is empty or
-     * the link queue is full (backpressure leaves data in the ring). */
+    /* P3: channel RX ring -> SERIAL_DOWN, only while the node is online.
+     * Offline data is dropped and counted (CH_STATUS_RPT reports it); the
+     * pause flag used during DAP arrives in P5. */
     while (lwrb_get_full(&s_rx[idx]) > 0) {
-        lwrb_sz_t n = lwrb_get_linear_block_read_length(&s_rx[idx]);
-        if (n > 512u) {
-            n = 512u;
+        uint8_t channel = (uint8_t)(idx + 1u);
+        wl_ch_status_t st;
+        if (!wmp_link_ch_status(channel, &st)) {
+            lwrb_skip(&s_rx[idx], lwrb_get_full(&s_rx[idx]));
+            break;
         }
+
+        /* Send only within the ring's linear block: a chunk that crosses the
+         * wrap point would otherwise read past the buffer end. */
+        lwrb_sz_t n = lwrb_get_linear_block_read_length(&s_rx[idx]);
+        if (n > WL_WMP_SERIAL_CHUNK_MAX) {
+            n = WL_WMP_SERIAL_CHUNK_MAX;
+        }
+        if (n == 0) {
+            break;
+        }
+
+        if (st.state != WL_CFG_CH_ONLINE) {
+            wmp_link_ch_add_drops(channel, (uint16_t)n);
+            lwrb_skip(&s_rx[idx], n);
+            continue;
+        }
+
         const void *src = lwrb_get_linear_block_read_address(&s_rx[idx]);
-        size_t accepted = wmp_link_send_serial((uint8_t)(idx + 1u), src, n);
+        size_t accepted =
+            wmp_link_send_serial(st.node_id, src, n);
         if (accepted == 0) {
-            break; /* link down or queue full */
+            break; /* link or queue full: retry next round */
         }
         lwrb_skip(&s_rx[idx], accepted);
         if (accepted < n) {

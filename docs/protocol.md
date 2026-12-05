@@ -220,3 +220,5 @@ ACK 状态：`0` 成功、`1` 失败、`3` 不允许。
 - 模块负责把 WMP 语义映射到空口，RP2040 只依赖 `HELLO` 协商出的
   `max_payload`、`addr_len`、超时和能力位。
 - 新增 profile 不修改本节定义的帧格式。
+- bridge ↔ node 的空口控制帧（发现、配对、心跳）另有 `C3 3C` 封装，见
+  [frame-protocol.md 第 11 节](frame-protocol.md#11-空口帧esp-now-profile)。数据面仍直接承载 WMP 帧。

@@ -1,5 +1,5 @@
 {
-    "cmake.cmakePath": "C:/Users/DAI/.pico-sdk/cmake/v4.3.4/bin/cmake.exe",
+    "cmake.cmakePath": "C:/Program Files/CMake/bin/cmake.exe",
     "cmake.generator": "Ninja",
     "cmake.configureOnOpen": false,
     "clangd.arguments": [

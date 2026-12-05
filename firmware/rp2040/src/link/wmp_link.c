@@ -10,6 +10,17 @@
 #include "link/wmp_uart.h"
 #include "log/wl_log.h"
 #include "usb/cdc_ports.h"
+#include "wl_cfg.h"
+
+typedef struct {
+    bool bound;
+    uint8_t node_id;
+    uint8_t addr_len;
+    uint8_t addr[WL_PHYS_ADDR_MAX];
+    bool online;
+    int8_t rssi;
+    uint16_t drops;
+} channel_t;
 
 static wl_parser_t s_parser;
 static wl_frame_t s_rx_frame;
@@ -31,8 +42,7 @@ static uint32_t s_last_hello_ms;
 static uint32_t s_hello_tries;
 static uint16_t s_tx_seq;
 
-static bool s_bound[WL_NODE_ID_MAX];
-static bool s_online[WL_NODE_ID_MAX];
+static channel_t s_ch[WL_CHANNEL_MAX];
 static uint8_t s_pend_bind_ch;
 static uint8_t s_pend_unbind_ch;
 
@@ -65,6 +75,55 @@ static uint16_t link_timeout_ms(void) {
         timeout = WL_WMP_LINK_TIMEOUT_MAX_MS;
     }
     return (uint16_t)timeout;
+}
+
+static channel_t *channel_at(uint8_t channel) {
+    if (channel < WL_CHANNEL_MIN || channel > WL_CHANNEL_MAX) {
+        return NULL;
+    }
+    return &s_ch[channel - 1u];
+}
+
+uint8_t wmp_link_channel_of_node(uint8_t node_id) {
+    for (size_t i = 0; i < WL_CHANNEL_MAX; i++) {
+        if (s_ch[i].bound && s_ch[i].node_id == node_id) {
+            return (uint8_t)(i + 1u);
+        }
+    }
+    return 0;
+}
+
+bool wmp_link_channel_online(uint8_t channel) {
+    channel_t *ch = channel_at(channel);
+    return ch != NULL && ch->bound && ch->online;
+}
+
+void wmp_link_ch_add_drops(uint8_t channel, uint16_t n) {
+    channel_t *ch = channel_at(channel);
+    if (ch == NULL || n == 0) {
+        return;
+    }
+    uint32_t total = (uint32_t)ch->drops + n;
+    ch->drops = (uint16_t)(total > 0xFFFFu ? 0xFFFFu : total);
+}
+
+bool wmp_link_ch_status(uint8_t channel, wl_ch_status_t *out) {
+    channel_t *ch = channel_at(channel);
+    if (ch == NULL || out == NULL) {
+        return false;
+    }
+    out->channel = channel;
+    out->state = ch->bound ? (ch->online ? WL_CFG_CH_ONLINE : WL_CFG_CH_OFFLINE)
+                           : WL_CFG_CH_UNBOUND;
+    out->node_id = ch->node_id;
+    out->addr_len = ch->addr_len;
+    memset(out->addr, 0, sizeof(out->addr));
+    if (ch->addr_len != 0) {
+        memcpy(out->addr, ch->addr, ch->addr_len);
+    }
+    out->rssi = ch->rssi;
+    out->drops = ch->drops;
+    return true;
 }
 
 static bool ctrl_push(uint8_t type, uint8_t dst, const void *payload,
@@ -187,18 +246,24 @@ static void on_bind_rsp(const wl_frame_t *f) {
     uint8_t status = f->payload[0];
     uint8_t node = f->payload[1];
 
-    if (s_pend_bind_ch != 0) {
-        if (status == WL_OK && node >= WL_NODE_ID_MIN && node <= WL_NODE_ID_MAX) {
-            s_bound[s_pend_bind_ch - 1u] = true;
-            s_online[s_pend_bind_ch - 1u] = false;
-            WL_LOGI("link", "ch%u bound to node %u", (unsigned)s_pend_bind_ch,
-                    (unsigned)node);
-        } else {
-            WL_LOGW("link", "bind ch%u failed: status %u", (unsigned)s_pend_bind_ch,
-                    (unsigned)status);
-        }
-        s_pend_bind_ch = 0;
+    if (s_pend_bind_ch == 0) {
+        return;
     }
+    channel_t *ch = channel_at(s_pend_bind_ch);
+
+    if (status == WL_OK && node >= WL_NODE_ID_MIN && node <= WL_NODE_ID_MAX &&
+        ch != NULL) {
+        ch->bound = true;
+        ch->node_id = node;
+        ch->online = false;
+        WL_LOGI("link", "ch%u bound to node %u", (unsigned)s_pend_bind_ch,
+                (unsigned)node);
+        cfg_port_notify_channel(s_pend_bind_ch);
+    } else {
+        WL_LOGW("link", "bind ch%u failed: status %u", (unsigned)s_pend_bind_ch,
+                (unsigned)status);
+    }
+    s_pend_bind_ch = 0;
 }
 
 static void on_unbind_rsp(const wl_frame_t *f) {
@@ -207,17 +272,21 @@ static void on_unbind_rsp(const wl_frame_t *f) {
     }
     uint8_t status = f->payload[0];
 
-    if (s_pend_unbind_ch != 0) {
-        if (status == WL_OK) {
-            s_bound[s_pend_unbind_ch - 1u] = false;
-            s_online[s_pend_unbind_ch - 1u] = false;
-            WL_LOGI("link", "ch%u unbound", (unsigned)s_pend_unbind_ch);
-        } else {
-            WL_LOGW("link", "unbind ch%u failed: status %u",
-                    (unsigned)s_pend_unbind_ch, (unsigned)status);
-        }
-        s_pend_unbind_ch = 0;
+    if (s_pend_unbind_ch == 0) {
+        return;
     }
+    if (status == WL_OK) {
+        channel_t *ch = channel_at(s_pend_unbind_ch);
+        if (ch != NULL) {
+            memset(ch, 0, sizeof(*ch));
+        }
+        WL_LOGI("link", "ch%u unbound", (unsigned)s_pend_unbind_ch);
+        cfg_port_notify_channel(s_pend_unbind_ch);
+    } else {
+        WL_LOGW("link", "unbind ch%u failed: status %u",
+                (unsigned)s_pend_unbind_ch, (unsigned)status);
+    }
+    s_pend_unbind_ch = 0;
 }
 
 static void on_node_event(const wl_frame_t *f) {
@@ -231,15 +300,42 @@ static void on_node_event(const wl_frame_t *f) {
     if (node < WL_NODE_ID_MIN || node > WL_NODE_ID_MAX) {
         return;
     }
+    uint8_t channel = wmp_link_channel_of_node(node);
+    if (channel == 0) {
+        return;
+    }
+    channel_t *ch = channel_at(channel);
+    if (ch == NULL) {
+        return;
+    }
+
+    ch->rssi = (int8_t)rssi;
     if (event == 0 || event == 1) {
         bool online = (event == 1);
-        if (s_online[node - 1u] != online) {
-            WL_LOGI("link", "node %u %s, rssi %d", (unsigned)node,
-                    online ? "online" : "offline", rssi);
+        if (ch->online != online) {
+            WL_LOGI("link", "ch%u node %u %s, rssi %d", (unsigned)channel,
+                    (unsigned)node, online ? "online" : "offline", rssi);
+            ch->online = online;
+            cfg_port_notify_channel(channel);
         }
-        s_online[node - 1u] = online;
     } else {
-        WL_LOGD("link", "node %u update, rssi %d", (unsigned)node, rssi);
+        WL_LOGD("link", "ch%u node %u update, rssi %d", (unsigned)channel,
+                (unsigned)node, rssi);
+    }
+}
+
+static void route_serial_up(const wl_frame_t *f) {
+    uint8_t node = WL_ADDR_NODE_ID(f->src);
+    uint8_t channel = wmp_link_channel_of_node(node);
+    if (channel == 0 || f->len == 0) {
+        return;
+    }
+    size_t written = cdc_ports_channel_write((size_t)(channel - 1u), f->payload,
+                                             f->len);
+    if (written < f->len) {
+        wmp_link_ch_add_drops(channel, (uint16_t)(f->len - written));
+        WL_LOGD("link", "ch%u uplink full, dropped %u", (unsigned)channel,
+                (unsigned)(f->len - written));
     }
 }
 
@@ -269,19 +365,9 @@ static void on_frame(const wl_frame_t *f) {
         on_unbind_rsp(f);
         cfg_port_on_wmp_frame(f);
         break;
-    case WL_TYPE_SERIAL_UP: {
-        uint8_t node = WL_ADDR_NODE_ID(f->src);
-        if (node < WL_NODE_ID_MIN || node > WL_NODE_ID_MAX || f->len == 0) {
-            break;
-        }
-        size_t written = cdc_ports_channel_write((size_t)(node - 1u),
-                                                 f->payload, f->len);
-        if (written < f->len) {
-            WL_LOGD("link", "ch%u uplink full, dropped %u",
-                    (unsigned)node, (unsigned)(f->len - written));
-        }
+    case WL_TYPE_SERIAL_UP:
+        route_serial_up(f);
         break;
-    }
     case WL_TYPE_NODE_EVENT:
         on_node_event(f);
         break;
@@ -318,8 +404,7 @@ void wmp_link_init(void) {
     s_ctrl_count = 0;
     s_pend_bind_ch = 0;
     s_pend_unbind_ch = 0;
-    memset(s_bound, 0, sizeof(s_bound));
-    memset(s_online, 0, sizeof(s_online));
+    memset(s_ch, 0, sizeof(s_ch));
 }
 
 void wmp_link_poll(void) {
@@ -341,7 +426,12 @@ void wmp_link_poll(void) {
         s_up = false;
         s_hello_tries = 0;
         s_last_hello_ms = now;
-        memset(s_online, 0, sizeof(s_online));
+        for (size_t i = 0; i < WL_CHANNEL_MAX; i++) {
+            if (s_ch[i].bound && s_ch[i].online) {
+                s_ch[i].online = false;
+                cfg_port_notify_channel((uint8_t)(i + 1u));
+            }
+        }
         WL_LOGW("link", "module lost: no frame for %u ms",
                 (unsigned)link_timeout_ms());
     }
@@ -363,8 +453,8 @@ uint16_t wmp_link_max_payload(void) {
 
 uint8_t wmp_link_bound_count(void) {
     uint8_t n = 0;
-    for (size_t i = 0; i < WL_NODE_ID_MAX; i++) {
-        if (s_bound[i]) {
+    for (size_t i = 0; i < WL_CHANNEL_MAX; i++) {
+        if (s_ch[i].bound) {
             n++;
         }
     }
@@ -373,8 +463,8 @@ uint8_t wmp_link_bound_count(void) {
 
 uint8_t wmp_link_online_count(void) {
     uint8_t n = 0;
-    for (size_t i = 0; i < WL_NODE_ID_MAX; i++) {
-        if (s_online[i]) {
+    for (size_t i = 0; i < WL_CHANNEL_MAX; i++) {
+        if (s_ch[i].bound && s_ch[i].online) {
             n++;
         }
     }
@@ -441,9 +531,23 @@ bool wmp_link_send_bind(uint8_t channel, const uint8_t *addr,
     payload[1] = addr_len;
     memcpy(payload + 2, addr, addr_len);
 
+    /* Remember the address before the module answers: CH_STATUS_RPT carries
+     * the MAC even while the node is offline. */
+    channel_t *ch = channel_at(channel);
+    if (ch != NULL) {
+        memset(ch, 0, sizeof(*ch));
+        ch->addr_len = addr_len;
+        memcpy(ch->addr, addr, addr_len);
+        ch->rssi = (int8_t)0x7F;
+    }
+
     s_pend_bind_ch = channel;
     if (!ctrl_push(WL_TYPE_BIND, WL_ADDR_MODULE, payload,
                    (uint16_t)(2u + addr_len))) {
+        WL_LOGW("link", "bind: ctrl queue full");
+        if (ch != NULL) {
+            memset(ch, 0, sizeof(*ch));
+        }
         s_pend_bind_ch = 0;
         return false;
     }

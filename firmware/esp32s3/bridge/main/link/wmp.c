@@ -1,4 +1,4 @@
-#include "wmp.h"
+#include "link/wmp.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -8,8 +8,12 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#include "uart_port.h"
+#include "link/uart_port.h"
 #include "wl_types.h"
+
+#include "net/discover.h"
+#include "net/pair.h"
+#include "net/route.h"
 
 #define TAG "wmp"
 
@@ -20,7 +24,9 @@
 
 static uint16_t s_seq;
 static volatile bool s_host_hello;
+#if CONFIG_WL_BRIDGE_LOOPBACK
 static bool s_bound[WL_NODE_ID_MAX];
+#endif
 
 static bool send_frame(uint8_t src, uint8_t type, uint8_t dst,
                        const void *payload, uint16_t len)
@@ -172,6 +178,8 @@ void wmp_on_frame(const wl_frame_t *f)
         }
         s_host_hello = true;
         send_hello();
+        /* The host may have lost channel state while re-handshaking. */
+        route_resync_host();
         return;
     }
     if (f->type == WL_TYPE_HEARTBEAT) {
@@ -199,7 +207,51 @@ void wmp_on_frame(const wl_frame_t *f)
         break;
     }
 #else
-    ESP_LOGD(TAG, "type 0x%02X dropped (no route yet)", (unsigned)f->type);
+    switch (f->type) {
+    case WL_TYPE_DISCOVER_REQ:
+        discover_reply();
+        break;
+    case WL_TYPE_BIND:
+        ESP_LOGI(TAG, "BIND len=%u ch=%u alen=%u", (unsigned)f->len,
+                 (unsigned)(f->len > 0 ? f->payload[0] : 0),
+                 (unsigned)(f->len > 1 ? f->payload[1] : 0));
+        if (f->len >= 2 && f->payload[0] >= WL_CHANNEL_MIN &&
+            f->payload[0] <= WL_CHANNEL_MAX &&
+            f->len >= (uint16_t)(2u + f->payload[1])) {
+            pair_bind(f->payload[0], f->payload + 2, f->payload[1]);
+        } else {
+            uint8_t rsp[2] = {WL_ERR_LEN, 0};
+            (void)wmp_send(WL_TYPE_BIND, WL_ADDR_HOST, rsp, sizeof(rsp));
+        }
+        break;
+    case WL_TYPE_UNBIND:
+        if (f->len >= 1) {
+            pair_unbind(f->payload[0]);
+        } else {
+            uint8_t rsp[1] = {WL_ERR_LEN};
+            (void)wmp_send(WL_TYPE_UNBIND, WL_ADDR_HOST, rsp, sizeof(rsp));
+        }
+        break;
+    case WL_TYPE_SERIAL_DOWN: {
+        /* Rebuild the full WMP frame: the node expects the same frame format
+         * the RP2040 produced, not the bare payload. */
+        uint8_t frame[WL_WMP_MAX_FRAME];
+        size_t n = wl_frame_encode(frame, sizeof(frame), f->ver, f->type, f->src,
+                                   f->dst, f->seq, f->payload, f->len);
+        if (n == 0 ||
+            route_send_serial(WL_ADDR_NODE_ID(f->dst), frame, n) != 0) {
+            ESP_LOGW(TAG, "serial down to node %u dropped",
+                     (unsigned)WL_ADDR_NODE_ID(f->dst));
+        } else {
+            ESP_LOGD(TAG, "down node %u len %u",
+                     (unsigned)WL_ADDR_NODE_ID(f->dst), (unsigned)f->len);
+        }
+        break;
+    }
+    default:
+        ESP_LOGD(TAG, "type 0x%02X ignored", (unsigned)f->type);
+        break;
+    }
 #endif
 }
 
@@ -230,7 +282,9 @@ void wmp_init(void)
 {
     s_seq = 1;
     s_host_hello = false;
+#if CONFIG_WL_BRIDGE_LOOPBACK
     memset(s_bound, 0, sizeof(s_bound));
+#endif
 
     xTaskCreatePinnedToCore(wmp_task, "wmp", 4096, NULL, 5, NULL, 1);
 }

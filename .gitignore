@@ -24,5 +24,8 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# Machine-local tool paths for the RP2040 build
+firmware/rp2040/local.cmake
+
 # clangd 索引缓存
 **/.cache/clangd/

@@ -41,7 +41,7 @@ int main(void) {
 
         if (!banner_sent && tud_ready()) {
             banner_sent = true;
-            WL_LOGI("boot", "WirelessDAPLink RP2040 firmware (P2)");
+            WL_LOGI("boot", "WirelessDAPLink RP2040  firmware (P2)");
             WL_LOGI("usb", "7 CDC + CMSIS-DAP v2 + reset, VID:PID 1209:0003");
             WL_LOGI("usb", "ports: Config, Channel1..5, Log");
             WL_LOGI("proto", "WMP v%u, max payload %u",

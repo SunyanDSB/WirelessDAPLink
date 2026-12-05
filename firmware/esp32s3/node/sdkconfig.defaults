@@ -1,2 +1,15 @@
 # Target: esp32s3 (select with: idf.py set-target esp32s3)
-# TODO: node-specific project configuration
+
+# Dual OTA slots, rollback enabled (P6 uses them).
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# ESP-NOW and task placement.
+CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM=6
+CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
+CONFIG_FREERTOS_UNICORE=n
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# 4 MB flash (dual OTA slots)
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y

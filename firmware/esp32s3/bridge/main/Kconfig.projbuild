@@ -29,10 +29,15 @@ menu "WirelessDAPLink bridge"
 
     config WL_BRIDGE_LOOPBACK
         bool "P2 loopback with fake nodes (no ESP-NOW)"
-        default y
+        default n
         help
             Answers DISCOVER/BIND/UNBIND with fake node data and echoes
-            SERIAL_DOWN back as SERIAL_UP. Turn off once the ESP-NOW
-            profile is implemented in P3.
+            SERIAL_DOWN back as SERIAL_UP. Used for WMP bring-up; P3 and
+            later run with this off.
+
+    config WL_RADIO_CHANNEL
+        int "ESP-NOW channel"
+        range 1 11
+        default 6
 
 endmenu

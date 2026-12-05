@@ -5,8 +5,8 @@
  * WMP link to the wireless module: framing, handshake, heartbeat supervision
  * and message routing between the USB side and the UART transport.
  *
- * P2 scope: HELLO/HEARTBEAT, DISCOVER/BIND/UNBIND forwarding and SERIAL_UP ->
- * channel routing. DAP and multi-node scheduling arrive in later phases.
+ * P3 scope: channel <-> node mapping, SERIAL_DOWN/SERIAL_UP routing, node
+ * state and per-channel drop counters. DAP arrives in P5.
  */
 
 #include <stdbool.h>
@@ -14,6 +14,17 @@
 #include <stdint.h>
 
 #include "wl_wmp.h"
+
+/* Snapshot for the configuration port's CH_STATUS_RPT. */
+typedef struct {
+    uint8_t channel;
+    uint8_t state; /* wl_cfg_ch_state_t: 0 unbound, 1 online, 2 offline */
+    uint8_t node_id;
+    uint8_t addr_len;
+    uint8_t addr[WL_PHYS_ADDR_MAX];
+    int8_t rssi;
+    uint16_t drops;
+} wl_ch_status_t;
 
 void wmp_link_init(void);
 
@@ -31,6 +42,12 @@ uint16_t wmp_link_max_payload(void);
 
 uint8_t wmp_link_bound_count(void);
 uint8_t wmp_link_online_count(void);
+
+/* Channel table queries (channel 1..5). */
+bool wmp_link_ch_status(uint8_t channel, wl_ch_status_t *out);
+bool wmp_link_channel_online(uint8_t channel);
+uint8_t wmp_link_channel_of_node(uint8_t node_id);
+void wmp_link_ch_add_drops(uint8_t channel, uint16_t n);
 
 /*
  * Queue one SERIAL_DOWN frame. The payload is capped to min(max_payload, 512)

@@ -62,15 +62,20 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 | 路径 | 内容 | 阶段 |
 |---|---|---|
 | `main/app_main.c` | 初始化、任务创建 | P2 |
-| `main/uart_port.c` | UART1 驱动、WMP 帧收发 | P2 |
-| `main/wmp.c` | 帧分发、`HELLO`、能力 | P2 |
-| `main/discover.c` | `ANNOUNCE` 监听与缓存 | P3 |
-| `main/pair.c` | peer 增删、LMK 派生、配对握手 | P3 |
-| `main/route.c` | 每节点队列、串口/DAP 路由 | P3 |
-| `main/liveness.c` | 心跳与离线判定 | P3 |
-| `main/radio.c` | WiFi/ESP-NOW 初始化、信道、PMK | P3 |
+| `main/link/uart_port.c` | UART1 驱动、WMP 帧收发 | P2 |
+| `main/link/wmp.c` | 帧分发、`HELLO`、能力 | P2 |
+| `main/net/discover.c` | `ANNOUNCE` 监听与缓存 | P3 |
+| `main/net/pair.c` | peer 增删、LMK 派生、配对握手 | P3 |
+| `main/net/route.c` | 每节点队列、串口/DAP 路由 | P3 |
+| `main/net/liveness.c` | 心跳与离线判定 | P3 |
+| `main/radio/radio.c` | WiFi/ESP-NOW 初始化、信道、PMK | P3 |
+| `main/radio/crypto.c` | PMK / LMK 派生（mbedtls HMAC-SHA256） | P3 |
 | `main/cfg_forward.c` | 远端参数转发 | P6 |
 | `main/ota_server.c` | 节点 OTA 转发 | P6 |
+
+`main/` 下按职责分目录：`link/`（与 RP2040 的 UART 承载）、`net/`（发现、配对、路由、存活）、
+`radio/`（ESP-NOW 与密钥）、`app_main.c` 只做装配。跨目录引用带前缀，例如
+`#include "net/pair.h"`。
 
 组件依赖：`wl_wmp`（protocol/include）、`wl_config`（NVS）、`wl_ota`。
 
@@ -185,6 +190,8 @@ add_peer(broadcast_mac, encrypt=false);
 #### 3.4 数据面
 
 - `SERIAL_DOWN` → 查 node 队列 → `esp_now_send(addr, frame, len)`。
+  发送采用**停等**：每帧等 `esp_now_send` 的完成回调再发下一帧；返回 `ESP_ERR_ESPNOW_NO_MEM`
+  时每 2 ms 重试，最多 50 ms。队列满会沿 UART 流控对 RP2040 形成背压，而不是丢帧。
   ESP-NOW v2 的硬上限是 1470 B；本项目 WMP 载荷上限 1024 B，串口帧按 ≤512 B 生成，
   DAP 帧最大 515 B（512 包 + 3 B 头），因此**无需分片**。
 - 空口收到的 `SERIAL_UP` → 校验帧头后按 `SRC` 投递到 UART 发送队列。

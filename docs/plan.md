@@ -208,6 +208,7 @@ P0 ──┬── P1 ── P2 ────────────────
 | `tools/usb_check.py` | P1 | 枚举 6 CDC + CMSIS-DAP 接口 | 输出接口清单 |
 | `tools/flash_rp2040.ps1` | P1 | 1200-baud 复位 + 复制 UF2 | 不按按键完成烧录 |
 | `tools/loopback.py` | P3 | 单路大数据回环与丢包计数 | 字节一致/计数正确 |
+| `tests/usb/test_p3_single.py` | P3 | 单节点验收：上线、回环、丢弃计数 | 退出码 0 |
 | `tests/usb/test_5ch.py` | P1 | 5 路 USB 并发回环 | 字节一致 |
 | `tools/stress_5ch.py` | P4 | 5 路无线并发压力（待建） | 10 分钟无断链 |
 | `tools/dap_bench.py` | P5 | DAP 往返时延、包长、烧录耗时 | 写入 `bringup.md` |

@@ -1,0 +1,6 @@
+# Copy to local.cmake and adjust if the tools live elsewhere.
+# local.cmake is machine-local and ignored by git.
+
+set(PICO_SDK_PATH "D:/Env/Pico/pico-sdk" CACHE PATH "Pico SDK" FORCE)
+set(PICO_TOOLCHAIN_PATH "D:/Env/Pico/pico-toolchain/15_2_Rel1" CACHE PATH "ARM GNU toolchain" FORCE)
+set(picotool_DIR "D:/Env/Pico/picotool/2.3.1/picotool" CACHE PATH "picotool CMake package" FORCE)
