@@ -188,6 +188,16 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 7. 本地测试入口：`esp_console`（USB Serial/JTAG）提供
    `swd idcode`、`swd read <addr> <len>`、`swd write <addr> <val>`、`swd reset`。
 
+**实现说明（v1，2026-12-06）**
+
+- SWCLK、nRESET 用 `dedic_gpio` bundle 驱动；SWDIO 改用 GPIO 驱动并显式切换输入/输出方向。
+  原因：ESP32-S3 的 dedicated GPIO 输出使能由硬件自动置位（`SOC_DEDIC_GPIO_OUT_AUTO_ENABLE=1`），
+  无法在运行时释放总线，做不到 SWD 读相位需要的 turnaround。
+- dedicated 通道属于申请它的核心，因此 console 命令由一个绑到 core1 的 worker 任务执行，
+  而不是无亲和性的 REPL 任务。
+- node 的控制台仍是 UART0，REPL 直接跑在 UART0 上（不是 USB Serial/JTAG）。
+- 额外提供 `swd bench <addr> [kb] [iters]`，用于 1 MB 连续读的验收测试。
+
 **验收**
 
 - `swd idcode` 读到目标正确的 IDCODE（与目标手册一致）。

@@ -1,0 +1,526 @@
+#include "swd/swd_console.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_console.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "sdkconfig.h"
+
+#include "swd/swd_bitbang.h"
+#include "swd/swd_dp_ap.h"
+
+#define TAG "swdcmd"
+
+#define READ_MAX 4096u
+#define BENCH_CHUNK (16u * 1024u)
+#define BENCH_MAX_KB 1024u
+
+/* The SWD engine drives dedicated GPIO channels, which belong to a single
+ * core. Commands are therefore executed by a worker pinned to core1 instead
+ * of the REPL task, which has no affinity. */
+typedef int (*swd_cmd_fn)(int argc, char **argv);
+
+typedef struct {
+    swd_cmd_fn fn;
+    int argc;
+    char **argv;
+    int *rc; /* lives on the caller's stack, valid while it blocks */
+    TaskHandle_t waiter;
+} swd_job_t;
+
+static QueueHandle_t s_jobs;
+
+static void swd_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        swd_job_t job;
+        if (xQueueReceive(s_jobs, &job, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        *job.rc = job.fn(job.argc, job.argv);
+        xTaskNotifyGive(job.waiter);
+    }
+}
+
+static int run_on_worker(swd_cmd_fn fn, int argc, char **argv)
+{
+    int rc = 1;
+    swd_job_t job = {
+        .fn = fn,
+        .argc = argc,
+        .argv = argv,
+        .rc = &rc,
+        .waiter = xTaskGetCurrentTaskHandle(),
+    };
+    if (xQueueSend(s_jobs, &job, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        printf("swd worker busy\n");
+        return 1;
+    }
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    return rc;
+}
+
+static void usage(void)
+{
+    printf("usage: swd idcode [reset]\n"
+           "       swd read <addr> [len]\n"
+           "       swd write <addr> <val>\n"
+           "       swd reset\n"
+           "       swd bench <addr> [kb] [iters]\n"
+           "       swd clock <hz>\n"
+           "       swd clkout [hz] [sec]\n"
+           "       swd loopback [cycles]\n"
+           "       swd probe [req] [order] [sample]\n"
+           "       swd scan\n"
+           "       swd selftest\n"
+           "       swd dpw <addr> <val>\n"
+           "       swd diag\n"
+           "addr/val accept 0x-prefixed hex\n");
+}
+
+static int do_diag(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+
+    uint32_t up = 0;
+    uint32_t down = 0;
+    swd_bitbang_diag(&up, &down);
+
+    uint32_t drive_low = 0;
+    uint32_t drive_high = 1;
+    swd_bitbang_drive_test(&drive_low, &drive_high);
+
+    uint32_t swdio_en = swd_bitbang_output_enable();
+
+    int io_mv = -1;
+    int clk_mv = -1;
+    swd_bitbang_voltage(&io_mv, &clk_mv);
+
+    int64_t t0 = esp_timer_get_time();
+    swd_idle_clocks(2000);
+    int64_t dt = esp_timer_get_time() - t0;
+    uint32_t measured_hz =
+        dt > 0 ? (uint32_t)((2000ULL * 1000000ULL) / (uint64_t)dt) : 0;
+
+    uint32_t id = 0;
+    int rc = swd_connect(&id);
+    uint32_t ack = swd_last_ack();
+
+    printf("SWDIO released: pull-up %lu, pull-down %lu\n"
+           "  (1/0 floating or unconnected, 1/1 external high, 0/0 held low)\n",
+           (unsigned long)up, (unsigned long)down);
+    printf("SWDIO driven: low reads %lu, high reads %lu (expect 0/1)\n",
+           (unsigned long)drive_low, (unsigned long)drive_high);
+    printf("SWDIO output enable after release: %lu (expect 0)\n",
+           (unsigned long)swdio_en);
+    printf("SWDIO %d mV with pull-down (target pull-up -> ~1600)\n", io_mv);
+    printf("SWCLK %d mV with pull-up   (target pull-down -> ~1600)\n", clk_mv);
+    printf("SWCLK measured %lu Hz (2000 clocks in %lld us)\n",
+           (unsigned long)measured_hz, (long long)dt);
+    printf("idcode: rc %d, ack %lu of 7, clock %lu Hz\n", rc,
+           (unsigned long)ack, (unsigned long)swd_get_clock_hz());
+    return rc == 0 ? 0 : 1;
+}
+
+static int do_clock(int argc, char **argv)
+{
+    if (argc < 3) {
+        usage();
+        return 1;
+    }
+    swd_set_clock_hz((uint32_t)strtoul(argv[2], NULL, 0));
+    printf("SWD clock %lu Hz\n", (unsigned long)swd_get_clock_hz());
+    return 0;
+}
+
+static int do_clkout(int argc, char **argv)
+{
+    uint32_t hz = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0) : 1000u;
+    uint32_t sec = argc > 3 ? (uint32_t)strtoul(argv[3], NULL, 0) : 5u;
+    if (sec == 0 || sec > 10) {
+        printf("sec must be 1..10\n");
+        return 1;
+    }
+    printf("driving SWCLK at %lu Hz for %lu s\n", (unsigned long)hz,
+           (unsigned long)sec);
+    swd_bitbang_clock_out(hz, sec * 1000u);
+    printf("done\n");
+    return 0;
+}
+
+static int do_probe(int argc, char **argv)
+{
+    uint32_t req = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0) : 0xA5u;
+    int order = argc > 3 ? (int)strtoul(argv[3], NULL, 0) : 0;
+    swd_bitbang_set_switch_order(order);
+    int sample = argc > 4 ? (int)strtoul(argv[4], NULL, 0) : 0;
+    swd_bitbang_set_sample_mode(sample);
+
+    uint32_t id = 0;
+    (void)swd_connect(&id); /* initializes the engine */
+
+    if (order != 3) {
+        /* Clean DP state before capturing. */
+        swd_line_reset();
+        swd_jtag_to_swd();
+        swd_line_reset();
+        swd_idle_clocks(4);
+    }
+
+    char bits[81];
+    swd_bitbang_capture((uint8_t)req, bits, 80);
+    printf("req 0x%02lx, switch order %d, sample mode %d, captured 80 clocks:\n%s\n",
+           (unsigned long)req, order, sample, bits);
+    return 0;
+}
+
+static int do_scan(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+
+    uint32_t idcode = 0;
+    (void)swd_connect(&idcode);
+
+    int found = 0;
+    for (int req = 0; req < 256; req++) {
+        if ((req & 0x04) == 0) {
+            continue; /* reads only */
+        }
+        swd_line_reset();
+        swd_idle_clocks(4);
+        uint32_t val = 0;
+        int ack = swd_xfer((uint8_t)req, &val, false);
+        if (ack == SWD_ACK_OK) {
+            printf("req 0x%02x ACK OK, data 0x%08lx\n", req,
+                   (unsigned long)val);
+            found++;
+        }
+    }
+    printf("scan done: %d acknowledged requests\n", found);
+    return found > 0 ? 0 : 1;
+}
+
+static int do_dpw(int argc, char **argv)
+{
+    if (argc < 4) {
+        usage();
+        return 1;
+    }
+    uint32_t addr = (uint32_t)strtoul(argv[2], NULL, 0);
+    uint32_t val = (uint32_t)strtoul(argv[3], NULL, 0);
+
+    uint32_t id = 0;
+    int rc = swd_connect(&id);
+    printf("connect: rc %d, id 0x%08lx\n", rc, (unsigned long)id);
+
+    rc = swd_dp_write((uint8_t)addr, val);
+    printf("dp write 0x%02lx <= 0x%08lx: rc %d, ack %lu\n",
+           (unsigned long)addr, (unsigned long)val, rc,
+           (unsigned long)swd_last_ack());
+
+    uint32_t v = 0;
+    rc = swd_dp_read((uint8_t)addr, &v);
+    printf("dp read 0x%02lx: rc %d, val 0x%08lx\n", (unsigned long)addr, rc,
+           (unsigned long)v);
+    return 0;
+}
+
+static int do_selftest(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+
+    uint32_t id = 0;
+    int rc = swd_connect(&id);
+    printf("connect: rc %d, id 0x%08lx\n", rc, (unsigned long)id);
+
+    uint32_t v = 0;
+    rc = swd_dp_read(0x04, &v);
+    printf("ctrl/stat read: rc %d, val 0x%08lx\n", rc, (unsigned long)v);
+
+    rc = swd_dp_read(0x00, &v);
+    printf("idcode again:   rc %d, val 0x%08lx\n", rc, (unsigned long)v);
+
+    rc = swd_dp_read(0x04, &v);
+    printf("ctrl/stat again: rc %d, val 0x%08lx\n", rc, (unsigned long)v);
+    return 0;
+}
+
+static int do_loopback(int argc, char **argv)
+{
+    int cycles = argc > 2 ? (int)strtoul(argv[2], NULL, 0) : 200;
+    if (cycles <= 0 || cycles > 100000) {
+        cycles = 200;
+    }
+    int bad = swd_bitbang_loopback(cycles);
+    printf("loopback SWCLK(IO%d) -> SWDIO(IO%d): %d bad of %d samples\n",
+           CONFIG_WL_SWD_SWCLK_GPIO, CONFIG_WL_SWD_SWDIO_GPIO, bad,
+           cycles * 2);
+    printf("  jumper the two pins and rerun; 0 bad means both pin paths work\n");
+    return bad == 0 ? 0 : 1;
+}
+
+static int do_idcode(int argc, char **argv)
+{
+    int under_reset = (argc > 2 && strcmp(argv[2], "reset") == 0);
+    uint32_t id = 0;
+    int rc = under_reset ? swd_connect_under_reset(&id) : swd_connect(&id);
+    if (rc != 0) {
+        printf("no SWD response%s (rc %d)\n",
+               under_reset ? " under reset" : "", rc);
+        return 1;
+    }
+    printf("IDCODE 0x%08lx\n", (unsigned long)id);
+    return 0;
+}
+
+static int do_reset(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    uint32_t id = 0;
+    int rc = swd_reset_target(&id);
+    if (rc != 0) {
+        printf("target reset, no response (rc %d)\n", rc);
+        return 1;
+    }
+    printf("target reset, IDCODE 0x%08lx\n", (unsigned long)id);
+    return 0;
+}
+
+static int do_read(int argc, char **argv)
+{
+    if (argc < 3) {
+        usage();
+        return 1;
+    }
+    uint32_t addr = (uint32_t)strtoul(argv[2], NULL, 0);
+    size_t len = argc > 3 ? (size_t)strtoul(argv[3], NULL, 0) : 16u;
+    if (len == 0 || len > READ_MAX) {
+        printf("len must be 1..%u\n", (unsigned)READ_MAX);
+        return 1;
+    }
+    len = (len + 3u) & ~3u;
+
+    uint8_t *buf = malloc(len);
+    if (buf == NULL) {
+        printf("out of memory\n");
+        return 1;
+    }
+    int rc = swd_mem_read(addr, buf, len);
+    if (rc != 0) {
+        printf("read 0x%08lx failed (rc %d)\n", (unsigned long)addr, rc);
+        free(buf);
+        return 1;
+    }
+
+    for (size_t i = 0; i < len; i += 16) {
+        printf("%08lx: ", (unsigned long)(addr + i));
+        for (size_t j = 0; j < 16 && i + j < len; j++) {
+            printf("%02x ", buf[i + j]);
+        }
+        printf("\n");
+    }
+    free(buf);
+    return 0;
+}
+
+static int do_write(int argc, char **argv)
+{
+    if (argc < 4) {
+        usage();
+        return 1;
+    }
+    uint32_t addr = (uint32_t)strtoul(argv[2], NULL, 0);
+    uint32_t val = (uint32_t)strtoul(argv[3], NULL, 0);
+    if ((addr & 3u) != 0) {
+        printf("addr must be 4-byte aligned\n");
+        return 1;
+    }
+    int rc = swd_mem_write(addr, &val, sizeof(val));
+    if (rc != 0) {
+        printf("write 0x%08lx failed (rc %d)\n", (unsigned long)addr, rc);
+        return 1;
+    }
+    printf("wrote 0x%08lx at 0x%08lx\n", (unsigned long)val,
+           (unsigned long)addr);
+    return 0;
+}
+
+static int do_bench(int argc, char **argv)
+{
+    if (argc < 3) {
+        usage();
+        return 1;
+    }
+    uint32_t addr = (uint32_t)strtoul(argv[2], NULL, 0);
+    uint32_t kb = argc > 3 ? (uint32_t)strtoul(argv[3], NULL, 0) : 64u;
+    uint32_t iters = argc > 4 ? (uint32_t)strtoul(argv[4], NULL, 0) : 1u;
+    if (kb == 0 || kb > BENCH_MAX_KB || iters == 0) {
+        printf("kb must be 1..%u, iters >= 1\n", (unsigned)BENCH_MAX_KB);
+        return 1;
+    }
+    if ((addr & 3u) != 0) {
+        printf("addr must be 4-byte aligned\n");
+        return 1;
+    }
+
+    uint8_t *buf = heap_caps_malloc(BENCH_CHUNK, MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        printf("out of memory\n");
+        return 1;
+    }
+
+    size_t total = (size_t)kb * 1024u;
+    uint32_t errors = 0;
+    uint32_t sum = 0;
+    int64_t start_us = esp_timer_get_time();
+
+    for (uint32_t iter = 0; iter < iters && errors == 0; iter++) {
+        size_t off = 0;
+        while (off < total) {
+            size_t n = total - off < BENCH_CHUNK ? total - off : BENCH_CHUNK;
+            if (swd_mem_read(addr + (uint32_t)off, buf, n) != 0) {
+                errors++;
+                break;
+            }
+            for (size_t i = 0; i < n; i++) {
+                sum += buf[i];
+            }
+            off += n;
+        }
+    }
+
+    int64_t elapsed_us = esp_timer_get_time() - start_us;
+    if (errors != 0) {
+        printf("read %lu KB x %lu failed (errors %lu)\n",
+               (unsigned long)kb, (unsigned long)iters,
+               (unsigned long)errors);
+        free(buf);
+        return 1;
+    }
+
+    double kbytes = (double)total * (double)iters / 1024.0;
+    double rate = elapsed_us > 0 ? kbytes / ((double)elapsed_us / 1e6) : 0.0;
+    printf("read %lu KB x %lu in %ld ms: %.1f KB/s, sum 0x%08lx\n",
+           (unsigned long)kb, (unsigned long)iters,
+           (long)(elapsed_us / 1000), rate, (unsigned long)sum);
+
+    free(buf);
+    return 0;
+}
+
+static int do_swd(int argc, char **argv)
+{
+    if (argc < 2) {
+        usage();
+        return 1;
+    }
+    if (strcmp(argv[1], "idcode") == 0) {
+        return run_on_worker(do_idcode, argc, argv);
+    }
+    if (strcmp(argv[1], "reset") == 0) {
+        return run_on_worker(do_reset, argc, argv);
+    }
+    if (strcmp(argv[1], "read") == 0) {
+        return run_on_worker(do_read, argc, argv);
+    }
+    if (strcmp(argv[1], "write") == 0) {
+        return run_on_worker(do_write, argc, argv);
+    }
+    if (strcmp(argv[1], "bench") == 0) {
+        return run_on_worker(do_bench, argc, argv);
+    }
+    if (strcmp(argv[1], "clock") == 0) {
+        return run_on_worker(do_clock, argc, argv);
+    }
+    if (strcmp(argv[1], "clkout") == 0) {
+        return run_on_worker(do_clkout, argc, argv);
+    }
+    if (strcmp(argv[1], "loopback") == 0) {
+        return run_on_worker(do_loopback, argc, argv);
+    }
+    if (strcmp(argv[1], "probe") == 0) {
+        return run_on_worker(do_probe, argc, argv);
+    }
+    if (strcmp(argv[1], "scan") == 0) {
+        return run_on_worker(do_scan, argc, argv);
+    }
+    if (strcmp(argv[1], "selftest") == 0) {
+        return run_on_worker(do_selftest, argc, argv);
+    }
+    if (strcmp(argv[1], "dpw") == 0) {
+        return run_on_worker(do_dpw, argc, argv);
+    }
+    if (strcmp(argv[1], "diag") == 0) {
+        return run_on_worker(do_diag, argc, argv);
+    }
+    usage();
+    return 1;
+}
+
+esp_err_t swd_console_start(void)
+{
+    if (s_jobs != NULL) {
+        return ESP_OK;
+    }
+    s_jobs = xQueueCreate(1, sizeof(swd_job_t));
+    if (s_jobs == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (xTaskCreatePinnedToCore(swd_worker, "swd", 4096, NULL, 8, NULL, 1) !=
+        pdPASS) {
+        vQueueDelete(s_jobs);
+        s_jobs = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+
+    const esp_console_cmd_t cmd = {
+        .command = "swd",
+        .help = "SWD bring-up: idcode | read | write | reset | bench",
+        .hint = NULL,
+        .func = do_swd,
+    };
+    esp_err_t err = esp_console_cmd_register(&cmd);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    esp_console_repl_t *repl = NULL;
+    esp_console_repl_config_t repl_cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    repl_cfg.prompt = "swd>";
+    repl_cfg.max_cmdline_length = 128;
+    repl_cfg.max_history_len = 10;
+
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    esp_console_dev_usb_serial_jtag_config_t dev_cfg =
+        ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
+    err = esp_console_new_repl_usb_serial_jtag(&dev_cfg, &repl_cfg, &repl);
+#else
+    esp_console_dev_uart_config_t dev_cfg = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
+    err = esp_console_new_repl_uart(&dev_cfg, &repl_cfg, &repl);
+#endif
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "console REPL init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    err = esp_console_start_repl(repl);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "console REPL start failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    ESP_LOGI(TAG, "SWD console ready (swd idcode|read|write|reset|bench)");
+    return ESP_OK;
+}

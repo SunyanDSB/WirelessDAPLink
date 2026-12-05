@@ -40,11 +40,4 @@ menu "WirelessDAPLink bridge"
         range 1 11
         default 6
 
-    config WL_NODE_UART_BAUD
-        int "Node user UART baud rate (scheduler pacing)"
-        default 115200
-        help
-            The bridge paces per-node frames to this rate so a slow node UART
-            does not stall its ESP-NOW receive path.
-
 endmenu

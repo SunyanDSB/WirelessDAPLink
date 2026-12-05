@@ -7,13 +7,15 @@
 #include "net/link.h"
 #include "net/pair.h"
 #include "radio/radio.h"
+#include "swd/swd_console.h"
 #include "uart/user_uart.h"
 
 /*
- * ESP32-S3 node (P3):
+ * ESP32-S3 node:
  *   - ESP-NOW endpoint: ANNOUNCE, PAIR_ASSIGN/PAIR_ACK, encrypted heartbeat
  *   - user UART passthrough (SERIAL_DOWN / SERIAL_UP)
  *   - pairing state persisted in NVS
+ *   - P3.5: local SWD engine with a console test entry
  */
 
 static const char *TAG = "app";
@@ -44,6 +46,10 @@ void app_main(void)
     link_init();
     user_uart_init();
     led_init();
+
+#if CONFIG_WL_SWD_CONSOLE
+    ESP_ERROR_CHECK(swd_console_start());
+#endif
 
     xTaskCreatePinnedToCore(node_task, "node", 4096, NULL, 6, NULL, 1);
 }

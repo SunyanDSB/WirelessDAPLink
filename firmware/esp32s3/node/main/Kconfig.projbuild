@@ -26,4 +26,32 @@ menu "WirelessDAPLink node"
             Off (n) when the LED lights on a low GPIO level. The current node
             board is active low.
 
+    config WL_SWD_CONSOLE
+        bool "Start the local SWD console (P3.5 bring-up)"
+        default y
+        help
+            Starts esp_console on the project console port so the SWD engine
+            can be exercised with "swd idcode|read|write|reset|bench".
+            Turn off for production images.
+
+    config WL_SWD_SWDIO_GPIO
+        int "SWDIO GPIO"
+        range 0 48
+        default 6
+
+    config WL_SWD_SWCLK_GPIO
+        int "SWCLK GPIO"
+        range 0 48
+        default 7
+
+    config WL_SWD_NRESET_GPIO
+        int "SWD nRESET GPIO"
+        range 0 48
+        default 8
+
+    config WL_SWD_CLOCK_HZ
+        int "SWD clock (Hz)"
+        range 100000 4000000
+        default 1000000
+
 endmenu
