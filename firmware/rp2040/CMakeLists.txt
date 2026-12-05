@@ -41,8 +41,8 @@ add_executable(wireless_daplink_rp2040
     src/usb/cdc_ports.c
     src/cfg/cfg_port.c
     src/link/wmp_uart.c
-    
     src/link/wmp_link.c
+    src/store/bind_store.c
     src/log/wl_log.c
     src/log/usb_log.c
 
@@ -73,6 +73,8 @@ target_link_libraries(wireless_daplink_rp2040
     pico_stdlib
     hardware_uart
     hardware_dma
+    hardware_flash
+    pico_flash
     tinyusb_device
     pico_usb_reset
     pico_unique_id

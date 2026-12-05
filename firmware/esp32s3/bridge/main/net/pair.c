@@ -21,6 +21,7 @@ typedef enum {
     PAIR_IDLE = 0,
     PAIR_ASSIGN_SENT,
     PAIR_WAIT_HEARTBEAT,
+    PAIR_RESTORE_WAIT, /* restore=1: encrypted peer added, waiting for its HB */
 } pair_state_t;
 
 static struct {
@@ -68,7 +69,8 @@ void pair_init(void)
     pending_clear();
 }
 
-void pair_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len)
+void pair_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len,
+               uint8_t flags)
 {
     if (channel < WL_CHANNEL_MIN || channel > WL_CHANNEL_MAX || addr == NULL ||
         addr_len != 6) {
@@ -80,8 +82,47 @@ void pair_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len)
         return;
     }
 
+    /* One MAC may only serve one channel. */
+    wl_bridge_node_t *by_mac = route_by_mac(addr);
+    if (by_mac != NULL && by_mac->node_id != channel) {
+        ESP_LOGW(TAG, "MAC already bound to ch%u", (unsigned)by_mac->node_id);
+        reply_bind(WL_ERR_STATE, 0);
+        return;
+    }
+    /* Rebinding this channel to a different node: drop the old peer. */
+    wl_bridge_node_t *old = route_by_node(channel);
+    if (old != NULL && memcmp(old->mac, addr, 6) != 0) {
+        route_remove(channel);
+    }
+
     uint8_t lmk[16];
     crypto_lmk(addr, lmk);
+
+    if ((flags & WL_BIND_FLAG_RESTORE) != 0) {
+        /* Host rebooted: the node keeps its encrypted peer, so add ours and
+         * confirm over an encrypted heartbeat instead of re-pairing. */
+        if (radio_add_peer(addr, lmk, true) != 0) {
+            reply_bind(WL_ERR, 0);
+            return;
+        }
+        uint8_t frame[WL_AIR_MAX_FRAME];
+        uint8_t hb[WL_AIR_HEARTBEAT_LEN] = {0, 0, 0x7F, 0};
+        size_t n = wl_air_encode(frame, sizeof(frame), WL_AIR_HEARTBEAT, hb,
+                                 sizeof(hb));
+        if (n == 0 || radio_send(addr, frame, n) != 0) {
+            (void)radio_del_peer(addr);
+            reply_bind(WL_ERR, 0);
+            return;
+        }
+        s_pending.state = PAIR_RESTORE_WAIT;
+        s_pending.channel = channel;
+        memcpy(s_pending.mac, addr, 6);
+        s_pending.deadline_ms = now_ms() + PAIR_ACK_TIMEOUT_MS;
+        ESP_LOGI(TAG, "restore ch%u to %02x:%02x:%02x:%02x:%02x:%02x",
+                 (unsigned)channel, addr[0], addr[1], addr[2], addr[3], addr[4],
+                 addr[5]);
+        return;
+    }
 
     /* The node has no LMK peer yet, so PAIR_ASSIGN goes out unencrypted. */
     if (radio_add_peer(addr, lmk, false) != 0) {
@@ -164,7 +205,8 @@ static void on_pair_ack(const uint8_t mac[6], const wl_air_t *air)
 
 static void on_heartbeat(const uint8_t mac[6], uint8_t rssi)
 {
-    if (s_pending.state == PAIR_WAIT_HEARTBEAT &&
+    if ((s_pending.state == PAIR_WAIT_HEARTBEAT ||
+         s_pending.state == PAIR_RESTORE_WAIT) &&
         memcmp(mac, s_pending.mac, 6) == 0) {
         uint8_t channel = s_pending.channel;
         wl_bridge_node_t *node = route_add(channel, mac, true);

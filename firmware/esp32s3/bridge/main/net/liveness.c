@@ -17,24 +17,22 @@
 #define NODE_HB_MS 1000u
 
 static uint32_t s_last_status_ms;
-static uint32_t s_last_node_hb_ms;
+static uint32_t s_last_hb_ms;
 
-/* Node liveness supervision needs a periodic frame in the reverse direction;
- * the node treats any frame from the bridge as proof the bridge is alive. */
 static void send_node_heartbeats(void)
 {
-    uint8_t payload[WL_AIR_HEARTBEAT_LEN] = {0, 0, 0x7F, 0};
+    uint8_t hb[WL_AIR_HEARTBEAT_LEN] = {0, 0, 0x7F, 0};
     uint8_t frame[WL_AIR_MAX_FRAME];
-    size_t n = wl_air_encode(frame, sizeof(frame), WL_AIR_HEARTBEAT, payload,
-                             sizeof(payload));
+    size_t n = wl_air_encode(frame, sizeof(frame), WL_AIR_HEARTBEAT, hb, sizeof(hb));
     if (n == 0) {
         return;
     }
-    for (uint8_t node_id = WL_NODE_ID_MIN; node_id <= WL_NODE_ID_MAX;
-         node_id++) {
-        wl_bridge_node_t *node = route_by_node(node_id);
+    for (uint8_t id = WL_NODE_ID_MIN; id <= WL_NODE_ID_MAX; id++) {
+        wl_bridge_node_t *node = route_by_node(id);
         if (node != NULL && node->online) {
+            radio_begin_send();
             (void)radio_send(node->mac, frame, n);
+            radio_end_send();
         }
     }
 }
@@ -75,8 +73,8 @@ static void liveness_task(void *arg)
                      (unsigned long)host_drop, (unsigned long)air_fail);
         }
 
-        if ((uint32_t)(now - s_last_node_hb_ms) >= NODE_HB_MS) {
-            s_last_node_hb_ms = now;
+        if ((uint32_t)(now - s_last_hb_ms) >= NODE_HB_MS) {
+            s_last_hb_ms = now;
             send_node_heartbeats();
         }
 

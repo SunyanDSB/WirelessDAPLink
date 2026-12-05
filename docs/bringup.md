@@ -384,3 +384,22 @@ sha256sum /tmp/node_recv.bin /home/dai/build/wl_node/wl_node.bin
 - 节点用户 UART 为 **115200** 时上限约 11 KB/s，20 KB/s 以上必然丢数据；WCH-Link 的虚拟串口
   波特率固定，不能用来做高速测试，ST-Link VCP 可以到 1.5 Mbaud。
 - 结论：P3 的 8 KB/s 设计目标留有约 8 倍余量。
+
+### 3.7 绑定持久化与恢复（P4，2026-12-05）
+
+RP2040 在 flash 末尾的两个 4 KB 槽保存绑定表；bridge 支持 `BIND_REQ` 的 `RESTORE` 标志。
+
+| 场景 | 结果 |
+|---|---|
+| 首次绑定 | RP2040 日志 `store: saved 1 entries ... to slot 0` |
+| 复位 RP2040（重新烧录同一固件） | 启动后自动 `restore ch1`，通道恢复在线，无需重新绑定 |
+| 复位 bridge（清空其 RAM 节点表） | RP2040 重握手后发 `restore=1`，bridge 直接以加密 peer 恢复，节点自动上线 |
+| 恢复后透传 | 64 KB @ 8 KB/s 经 COM8 接收，SHA-256 一致 |
+
+未验证（受单节点限制）：坏槽回退、同通道替换、真正断电循环。节点 UART 参数已写入 NVS，
+但修改入口要到 P6 的配置转发才可用。
+
+多节点调度说明（2026-12-06）：曾实现每节点 24 帧队列 + 轮转任务，但在实物上出现
+队列溢出与 IDLE 看门狗，已回退为「互斥 + 停等直发」。当前多节点按到达顺序交错发送，
+8/20/40/60 KB/s 单路测试全部通过（节点 UART 921600，COM8）。
+重做的要求与验收判据见 [issues.md](issues.md) ISSUE-001。

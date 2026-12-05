@@ -67,6 +67,9 @@ typedef struct {
     size_t len;
 } wl_parser_t;
 
+/* BIND_REQ payload: channel | addr_len | addr | flags(optional, absent = 0) */
+#define WL_BIND_FLAG_RESTORE 0x01u /* restore an existing binding, no pairing */
+
 /* HELLO payload. */
 typedef struct {
     uint8_t proto_ver;

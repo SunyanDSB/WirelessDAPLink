@@ -57,7 +57,15 @@ void wmp_link_ch_add_drops(uint8_t channel, uint16_t n);
 size_t wmp_link_send_serial(uint8_t node_id, const uint8_t *data, size_t len);
 
 bool wmp_link_send_discover(uint16_t duration_ms);
-bool wmp_link_send_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len);
+bool wmp_link_send_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len,
+                        uint8_t flags);
 bool wmp_link_send_unbind(uint8_t channel);
+
+/* Ask the module to restore every persisted binding (called after HELLO). */
+void wmp_link_restore_start(void);
+bool wmp_link_restoring(void);
+
+/* A manual BIND/UNBIND takes over: stop the restore sequence. */
+void wmp_link_restore_cancel(void);
 
 #endif

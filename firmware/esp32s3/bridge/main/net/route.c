@@ -9,10 +9,14 @@
 
 #include "radio/radio.h"
 #include "link/uart_port.h"
+#include "wl_air.h"
 #include "wl_types.h"
 #include "link/wmp.h"
 
 #define TAG "route"
+
+#define NODE_QUEUE_FRAMES 24u /* absorb host bursts above the UART drain rate */
+#define RR_FRAMES_PER_NODE 8u
 
 static wl_bridge_node_t s_nodes[WL_BRIDGE_MAX_NODES];
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -172,22 +176,19 @@ void route_on_wmp(const uint8_t *frame, size_t len, const uint8_t mac[6],
 int route_send_serial(uint8_t node_id, const void *data, size_t len)
 {
     wl_bridge_node_t *node = route_by_node(node_id);
-    if (node == NULL) {
+    if (node == NULL || !node->online) {
         return -1;
     }
-    if (!node->online) {
-        return -1;
-    }
+    radio_begin_send();
     radio_prepare_send();
     int rc = radio_send_wait(node->mac, data, len, 50);
-    if (rc != 0) {
+    if (rc == 0) {
+        (void)radio_wait_send(20);
+    } else {
         s_air_fail++;
-        return rc;
     }
-    /* Stop-and-wait: pace the next frame on the completion callback so the
-     * ESP-NOW TX queue never overflows. */
-    (void)radio_wait_send(20);
-    return 0;
+    radio_end_send();
+    return rc;
 }
 
 void route_stats(uint32_t *host_drop, uint32_t *air_fail)

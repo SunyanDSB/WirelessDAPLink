@@ -9,6 +9,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
@@ -24,6 +25,7 @@
 #define SEND_DONE_BIT BIT0
 
 static EventGroupHandle_t s_send_done;
+static SemaphoreHandle_t s_tx_lock;
 static uint8_t s_local_mac[6];
 
 static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data,
@@ -94,6 +96,7 @@ static void add_broadcast_peer(void)
 void radio_init(void)
 {
     s_send_done = xEventGroupCreate();
+    s_tx_lock = xSemaphoreCreateMutex();
     crypto_init();
 
     ESP_ERROR_CHECK(nvs_flash_init());
@@ -181,6 +184,20 @@ int radio_send(const uint8_t mac[6], const void *data, size_t len)
         return -1;
     }
     return 0;
+}
+
+void radio_begin_send(void)
+{
+    if (s_tx_lock != NULL) {
+        (void)xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    }
+}
+
+void radio_end_send(void)
+{
+    if (s_tx_lock != NULL) {
+        (void)xSemaphoreGive(s_tx_lock);
+    }
 }
 
 void radio_prepare_send(void)

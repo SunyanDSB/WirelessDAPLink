@@ -7,6 +7,7 @@
 #include "link/wmp_link.h"
 #include "link/wmp_uart.h"
 #include "log/wl_log.h"
+#include "store/bind_store.h"
 #include "usb/cdc_ports.h"
 #include "wl_protocol.h"
 
@@ -27,6 +28,7 @@ int main(void) {
     cdc_ports_init();
     cfg_port_init();
     wl_log_init();
+    bind_store_init();
     wmp_link_init();
     wmp_uart_init();
 

@@ -33,10 +33,10 @@ void route_mark_seen(const uint8_t mac[6], uint8_t rssi);
 void route_on_wmp(const uint8_t *frame, size_t len, const uint8_t mac[6],
                   uint8_t rssi);
 
-/* Send a complete WMP frame to a node. Returns 0 on success. */
+/* Send a complete WMP frame to a node (stop-and-wait). Returns 0 on success. */
 int route_send_serial(uint8_t node_id, const void *data, size_t len);
 
-/* Diagnostics: frames dropped on the host queue, ESP-NOW send failures. */
+/* Diagnostics: host queue drops, ESP-NOW send failures. */
 void route_stats(uint32_t *host_drop, uint32_t *air_fail);
 
 /* Resend NODE_EVENT(online) for every online node, e.g. after the host

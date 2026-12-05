@@ -11,7 +11,8 @@
 
 void pair_init(void);
 
-void pair_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len);
+void pair_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len,
+               uint8_t flags);
 void pair_unbind(uint8_t channel);
 
 void pair_on_air(const wl_air_t *air, const uint8_t mac[6], uint8_t rssi);

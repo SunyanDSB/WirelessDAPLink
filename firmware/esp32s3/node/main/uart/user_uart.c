@@ -16,8 +16,8 @@
 
 #define TAG "uart"
 #define UART_PORT UART_NUM_1
-#define RX_BUF 2048
-#define TX_BUF 2048
+#define RX_BUF 4096
+#define TX_BUF 8192
 #define CHUNK 512u
 
 static volatile bool s_paused;
@@ -103,8 +103,14 @@ static void uart_rx_task(void *arg)
 
 void user_uart_init(void)
 {
-    const uart_config_t cfg = {
-        .baud_rate = CONFIG_WL_USER_UART_BAUD,
+    uint32_t baud = CONFIG_WL_USER_UART_BAUD;
+    const node_cfg_t *cfg = node_cfg_current();
+    if (cfg->valid && cfg->uart_baud != 0) {
+        baud = cfg->uart_baud;
+    }
+
+    const uart_config_t cfg_uart = {
+        .baud_rate = (int)baud,
         .data_bits = UART_DATA_8_BITS,
         .parity = UART_PARITY_DISABLE,
         .stop_bits = UART_STOP_BITS_1,
@@ -113,13 +119,13 @@ void user_uart_init(void)
     };
 
     ESP_ERROR_CHECK(uart_driver_install(UART_PORT, RX_BUF, TX_BUF, 0, NULL, 0));
-    ESP_ERROR_CHECK(uart_param_config(UART_PORT, &cfg));
+    ESP_ERROR_CHECK(uart_param_config(UART_PORT, &cfg_uart));
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, CONFIG_WL_USER_UART_TX_GPIO,
                                  CONFIG_WL_USER_UART_RX_GPIO, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE));
 
     xTaskCreatePinnedToCore(uart_rx_task, "uart_rx", 4096, NULL, 9, NULL, 1);
 
-    ESP_LOGI(TAG, "UART1 %d baud, TX %d RX %d", CONFIG_WL_USER_UART_BAUD,
+    ESP_LOGI(TAG, "UART1 %lu baud, TX %d RX %d", (unsigned long)baud,
              CONFIG_WL_USER_UART_TX_GPIO, CONFIG_WL_USER_UART_RX_GPIO);
 }

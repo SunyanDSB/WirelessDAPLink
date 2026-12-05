@@ -259,6 +259,7 @@ addr_len 1B | addr[addr_len] | rssi 1B | flags 1B | name_len 1B | name[name_len]
 | 0 | 1 | 通道 1..5 |
 | 1 | 1 | `addr_len` |
 | 2 | `addr_len` | 物理地址 |
+| 2+`addr_len` | 1 | 标志（可省略，缺省 0）：bit0 `RESTORE`，恢复已有绑定、不重新配对 |
 
 `BIND_RSP`：
 

@@ -7,6 +7,7 @@
 #include "config.h"
 #include "link/wmp_link.h"
 #include "log/wl_log.h"
+#include "store/bind_store.h"
 #include "wl_protocol.h"
 
 #define CFG_CDC 0
@@ -22,6 +23,9 @@ static size_t s_len;
 static uint8_t s_pend_kind;
 static uint8_t s_pend_cmd;
 static uint8_t s_pend_seq;
+static uint8_t s_pend_channel;
+static uint8_t s_pend_addr_len;
+static uint8_t s_pend_addr[WL_PHYS_ADDR_MAX];
 static uint32_t s_pend_start_ms;
 
 /* Device-originated reports (CH_STATUS_RPT) use their own counter. */
@@ -34,6 +38,8 @@ static uint32_t now_ms(void) {
 void cfg_port_init(void) {
     s_len = 0;
     s_pend_kind = CFG_PEND_NONE;
+    s_pend_channel = 0;
+    s_pend_addr_len = 0;
     s_rpt_seq = 0;
 }
 
@@ -184,7 +190,11 @@ static void cfg_dispatch(uint8_t cmd, uint8_t seq, const uint8_t *data,
             cfg_ack(seq, WL_CFG_ACK_NOT_ALLOWED, cmd);
             return;
         }
-        if (!wmp_link_send_bind(channel, data + 1, (uint8_t)(len - 1u))) {
+        wmp_link_restore_cancel();
+        s_pend_channel = channel;
+        s_pend_addr_len = (uint8_t)(len - 1u);
+        memcpy(s_pend_addr, data + 1, s_pend_addr_len);
+        if (!wmp_link_send_bind(channel, data + 1, (uint8_t)(len - 1u), 0)) {
             WL_LOGW("cfg", "BIND ch%u not queued", (unsigned)channel);
             cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
             return;
@@ -210,6 +220,7 @@ static void cfg_dispatch(uint8_t cmd, uint8_t seq, const uint8_t *data,
             cfg_ack(seq, WL_CFG_ACK_NOT_ALLOWED, cmd);
             return;
         }
+        s_pend_channel = channel;
         if (!wmp_link_send_unbind(channel)) {
             cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
             return;
@@ -397,6 +408,10 @@ void cfg_port_on_wmp_frame(const wl_frame_t *frame) {
         if (s_pend_kind != CFG_PEND_BIND) {
             return;
         }
+        if (frame->len >= 2 && frame->payload[0] == WL_OK) {
+            (void)bind_store_set(s_pend_channel, frame->payload[1], s_pend_addr,
+                                 s_pend_addr_len);
+        }
         cfg_ack(s_pend_seq,
                 (frame->len >= 1 && frame->payload[0] == WL_OK)
                     ? WL_CFG_ACK_OK
@@ -407,6 +422,9 @@ void cfg_port_on_wmp_frame(const wl_frame_t *frame) {
     case WL_TYPE_UNBIND:
         if (s_pend_kind != CFG_PEND_UNBIND) {
             return;
+        }
+        if (frame->len >= 1 && frame->payload[0] == WL_OK) {
+            (void)bind_store_clear(s_pend_channel);
         }
         cfg_ack(s_pend_seq,
                 (frame->len >= 1 && frame->payload[0] == WL_OK)

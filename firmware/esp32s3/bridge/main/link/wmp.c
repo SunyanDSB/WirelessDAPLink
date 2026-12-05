@@ -211,19 +211,23 @@ void wmp_on_frame(const wl_frame_t *f)
     case WL_TYPE_DISCOVER_REQ:
         discover_reply();
         break;
-    case WL_TYPE_BIND:
+    case WL_TYPE_BIND: {
         ESP_LOGI(TAG, "BIND len=%u ch=%u alen=%u", (unsigned)f->len,
                  (unsigned)(f->len > 0 ? f->payload[0] : 0),
                  (unsigned)(f->len > 1 ? f->payload[1] : 0));
+        uint8_t alen = f->len > 1 ? f->payload[1] : 0;
         if (f->len >= 2 && f->payload[0] >= WL_CHANNEL_MIN &&
-            f->payload[0] <= WL_CHANNEL_MAX &&
-            f->len >= (uint16_t)(2u + f->payload[1])) {
-            pair_bind(f->payload[0], f->payload + 2, f->payload[1]);
+            f->payload[0] <= WL_CHANNEL_MAX && f->len >= (uint16_t)(2u + alen)) {
+            uint8_t flags = f->len >= (uint16_t)(3u + alen)
+                                ? f->payload[2u + alen]
+                                : 0u;
+            pair_bind(f->payload[0], f->payload + 2, alen, flags);
         } else {
             uint8_t rsp[2] = {WL_ERR_LEN, 0};
             (void)wmp_send(WL_TYPE_BIND, WL_ADDR_HOST, rsp, sizeof(rsp));
         }
         break;
+    }
     case WL_TYPE_UNBIND:
         if (f->len >= 1) {
             pair_unbind(f->payload[0]);

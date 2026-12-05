@@ -19,6 +19,10 @@ int radio_send(const uint8_t mac[6], const void *data, size_t len);
 int radio_send_wait(const uint8_t mac[6], const void *data, size_t len,
                     uint32_t timeout_ms);
 
+/* Serialize all ESP-NOW sends (route task and heartbeats). */
+void radio_begin_send(void);
+void radio_end_send(void);
+
 /* Completion signalling: clear before a send, wait after it. */
 void radio_prepare_send(void);
 bool radio_wait_send(uint32_t timeout_ms);

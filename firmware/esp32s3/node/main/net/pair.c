@@ -6,6 +6,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 
 #include "radio/crypto.h"
 #include "radio/radio.h"
@@ -70,6 +71,8 @@ void pair_init(bool cfg_valid, const node_cfg_t *cfg)
     }
 
     s_state = PAIR_UNPAIRED;
+    s_cfg.uart_baud = CONFIG_WL_USER_UART_BAUD;
+    s_cfg.uart_fmt = 0;
     ESP_LOGI(TAG, "unpaired, announcing on ch %u",
              (unsigned)radio_channel());
 }
@@ -107,6 +110,9 @@ static void handle_assign(const uint8_t mac[6], const wl_air_t *air)
     cfg.node_id = node_id;
     cfg.channel = channel;
     memcpy(cfg.bridge_mac, mac, 6);
+    cfg.uart_baud = s_cfg.uart_baud != 0 ? s_cfg.uart_baud
+                                         : CONFIG_WL_USER_UART_BAUD;
+    cfg.uart_fmt = s_cfg.uart_fmt;
     node_cfg_save(&cfg);
     s_cfg = cfg;
 

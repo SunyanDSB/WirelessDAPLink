@@ -9,6 +9,7 @@
 #include "config.h"
 #include "link/wmp_uart.h"
 #include "log/wl_log.h"
+#include "store/bind_store.h"
 #include "usb/cdc_ports.h"
 #include "wl_cfg.h"
 
@@ -45,6 +46,12 @@ static uint16_t s_tx_seq;
 static channel_t s_ch[WL_CHANNEL_MAX];
 static uint8_t s_pend_bind_ch;
 static uint8_t s_pend_unbind_ch;
+static bool s_restore_active;
+static bool s_restore_have;
+static bind_entry_t s_restore_entry;
+static uint8_t s_restore_cursor;
+static uint8_t s_restore_attempts;
+static uint32_t s_restore_retry_ms;
 
 static struct {
     uint16_t len;
@@ -59,6 +66,9 @@ static lwrb_t s_ser;
 static uint32_t now_ms(void) {
     return to_ms_since_boot(get_absolute_time());
 }
+
+static void restore_step(void);
+static void restore_on_rsp(uint8_t status);
 
 static uint16_t link_timeout_ms(void) {
     /* Tolerate one and a half heartbeat periods, and never less than the
@@ -236,6 +246,7 @@ static void on_hello(const wl_frame_t *f) {
                 (unsigned)hello.status_period_ms,
                 (unsigned long)hello.caps);
         (void)hello_send();
+        wmp_link_restore_start();
     }
 }
 
@@ -264,6 +275,9 @@ static void on_bind_rsp(const wl_frame_t *f) {
                 (unsigned)status);
     }
     s_pend_bind_ch = 0;
+    if (s_restore_active) {
+        restore_on_rsp(status);
+    }
 }
 
 static void on_unbind_rsp(const wl_frame_t *f) {
@@ -424,6 +438,7 @@ void wmp_link_poll(void) {
         }
     } else if ((uint32_t)(now - s_last_rx_ms) > link_timeout_ms()) {
         s_up = false;
+        s_restore_active = false;
         s_hello_tries = 0;
         s_last_hello_ms = now;
         for (size_t i = 0; i < WL_CHANNEL_MAX; i++) {
@@ -437,6 +452,10 @@ void wmp_link_poll(void) {
     }
 
     tx_pump();
+
+    if (s_restore_active) {
+        restore_step();
+    }
 }
 
 bool wmp_link_is_up(void) {
@@ -520,16 +539,17 @@ bool wmp_link_send_discover(uint16_t duration_ms) {
 }
 
 bool wmp_link_send_bind(uint8_t channel, const uint8_t *addr,
-                        uint8_t addr_len) {
+                        uint8_t addr_len, uint8_t flags) {
     if (!s_up || channel < WL_CHANNEL_MIN || channel > WL_CHANNEL_MAX ||
         addr == NULL || addr_len == 0 || addr_len > WL_PHYS_ADDR_MAX) {
         return false;
     }
 
-    uint8_t payload[2u + WL_PHYS_ADDR_MAX];
+    uint8_t payload[3u + WL_PHYS_ADDR_MAX];
     payload[0] = channel;
     payload[1] = addr_len;
     memcpy(payload + 2, addr, addr_len);
+    payload[2u + addr_len] = flags;
 
     /* Remember the address before the module answers: CH_STATUS_RPT carries
      * the MAC even while the node is offline. */
@@ -543,7 +563,7 @@ bool wmp_link_send_bind(uint8_t channel, const uint8_t *addr,
 
     s_pend_bind_ch = channel;
     if (!ctrl_push(WL_TYPE_BIND, WL_ADDR_MODULE, payload,
-                   (uint16_t)(2u + addr_len))) {
+                   (uint16_t)(3u + addr_len))) {
         WL_LOGW("link", "bind: ctrl queue full");
         if (ch != NULL) {
             memset(ch, 0, sizeof(*ch));
@@ -565,4 +585,92 @@ bool wmp_link_send_unbind(uint8_t channel) {
         return false;
     }
     return true;
+}
+
+static bool restore_send(void) {
+    return wmp_link_send_bind(s_restore_entry.channel, s_restore_entry.addr,
+                              s_restore_entry.addr_len, WL_BIND_FLAG_RESTORE);
+}
+
+static void restore_step(void) {
+    if (!s_restore_active) {
+        return;
+    }
+
+    if (s_restore_have) {
+        if ((int32_t)(now_ms() - s_restore_retry_ms) < 0) {
+            return;
+        }
+        s_restore_attempts++;
+        if (s_restore_attempts > 3u) {
+            WL_LOGW("link", "restore ch%u timeout, skipped",
+                    (unsigned)s_restore_entry.channel);
+            s_restore_cursor = s_restore_entry.channel;
+            s_restore_have = false;
+            s_restore_attempts = 0;
+        } else {
+            if (restore_send()) {
+                WL_LOGI("link", "restore ch%u (node %u)",
+                        (unsigned)s_restore_entry.channel,
+                        (unsigned)s_restore_entry.node_id);
+            }
+            s_restore_retry_ms = now_ms() + 1200;
+            return;
+        }
+    }
+
+    uint8_t cursor = s_restore_cursor;
+    if (!bind_store_next(&cursor, &s_restore_entry)) {
+        s_restore_active = false;
+        WL_LOGI("link", "restore finished");
+        return;
+    }
+    s_restore_have = true;
+    s_restore_attempts = 0;
+    if (restore_send()) {
+        WL_LOGI("link", "restore ch%u (node %u)",
+                (unsigned)s_restore_entry.channel,
+                (unsigned)s_restore_entry.node_id);
+    }
+    s_restore_retry_ms = now_ms() + 1200;
+}
+
+static void restore_on_rsp(uint8_t status) {
+    if (!s_restore_active || !s_restore_have) {
+        return;
+    }
+    if (status == WL_OK) {
+        s_restore_cursor = s_restore_entry.channel;
+        s_restore_have = false;
+        s_restore_attempts = 0;
+    } else {
+        s_restore_attempts++;
+        if (s_restore_attempts >= 3u) {
+            WL_LOGW("link", "restore ch%u failed, skipped",
+                    (unsigned)s_restore_entry.channel);
+            s_restore_cursor = s_restore_entry.channel;
+            s_restore_have = false;
+            s_restore_attempts = 0;
+        } else {
+            s_restore_retry_ms = now_ms() + 1200;
+        }
+    }
+    restore_step();
+}
+
+void wmp_link_restore_cancel(void) {
+    s_restore_active = false;
+    s_restore_have = false;
+}
+
+void wmp_link_restore_start(void) {
+    s_restore_active = true;
+    s_restore_have = false;
+    s_restore_cursor = 0;
+    s_restore_attempts = 0;
+    restore_step();
+}
+
+bool wmp_link_restoring(void) {
+    return s_restore_active;
 }
