@@ -467,11 +467,26 @@ bundle 与 `gpio_set_level` 调用），每半周期固定开销从 ~335 ns 降�
 | IDCODE | 1 MHz 10/10，4 MHz 5/5 |
 | 写 + 回读 / 复位 → 读 | 通过 |
 
+**2026-12-08（CPU 240 MHz）**
+
+node CPU 从 160 MHz 提到 240 MHz（写入 `sdkconfig.defaults` 固定；保持 PM/DFS 关闭，
+避免传输中途变频）。延迟模型改为恒定 ~16 CPU 周期开销。
+
+| 检查 | 结果 |
+|---|---|
+| 时钟精度 | 10 k / 100 k / 500 k / 1 M / 2 M 实测 9995 / 99910 / 498628 / 997008 / 1986097 Hz（≤0.7%）；4 MHz 档 3.71 MHz（−7%，整数粒度）；上限 5.90 MHz |
+| 1 MHz 1 MB | 73.5 KB/s，0 faults |
+| 5.90 MHz 1 MB × 3 | 256.0 KB/s，0 faults，校验和一致 |
+| 单次传输（`swd perf`） | 8 MHz 档读约 15.5 µs、写约 12.4 µs |
+| IDCODE | 1 MHz 10/10 |
+| 写 + 回读 / 复位 → 读 | 通过 |
+| ESP-NOW | `state paired, bridge online, drops 0, tx_fail 0` |
+
 结论：
 
 - P3.5 的 D2 判据（1 MHz 下连续读 1 MB 无错）已在 F429 上满足（1 MB × 3 通过）；
-  两块目标板（F103C8T6 / F429）均验证通过。优化 GPIO 写路径与块读后实际频率上限
-  约 3.91 MHz，1 MHz 读约 70 KB/s、3.91 MHz 读约 188 KB/s。
+  两块目标板（F103C8T6 / F429）均验证通过。node 固定 240 MHz 后实际频率上限
+  约 5.90 MHz，1 MHz 读约 73 KB/s、5.9 MHz 读约 256 KB/s。
 - 高频失联与 FAULT 锁死的根因都已定位（驱动强度、连接序列、FAULT 数据相位），
   代码里仍保留失败后 line reset + 重试的兜底。
 - 未做：逻辑分析仪波形验证；connect-under-reset 需要 nRESET 接 GPIO9，

@@ -51,7 +51,7 @@ radio: up: mac xx:xx:xx:xx:xx:xx ch 6
 pair: restored: node 1, ch 6        ← 已配对
 uart: UART1 921600 baud, TX 4 RX 5
 led: LED on GPIO1
-swd: pins: SWDIO 15, SWCLK 16, nRESET 9, clock 1000000 Hz (cpu 160000000 Hz, half 80 cycles, drive 0)
+swd: pins: SWDIO 15, SWCLK 16, nRESET 9, clock 1000000 Hz (cpu 240000000 Hz, half 120 cycles, drive 0)
 swdcmd: SWD console ready (swd idcode|read|write|reset|bench)
 ```
 
@@ -214,7 +214,7 @@ swd clock 1000000
 swd idcode        ×10
 ```
 
-预期 10/10 正确（2026-12-08 实测 10/10；SWCLK 实测 995 kHz，误差 0.5%）。
+预期 10/10 正确（2026-12-08 实测 10/10；240 MHz CPU 下 SWCLK 实测 997 kHz，误差 0.3%）。
 如果出现 `ack 7` 或错误 IDCODE，先确认驱动强度是默认的 5 mA（`swd diag` 看
 `knobs: ... drive 0`），见 B5。
 
@@ -241,27 +241,27 @@ swd read 0x20000000 4
 ```
 swd clock 1000000
 swd bench 0x08000000 1024 1     # F429 2 MB Flash
-swd clock 4000000
-swd bench 0x08000000 1024 3     # 实际 3.91 MHz
+swd clock 8000000
+swd bench 0x08000000 1024 3     # 实际 5.90 MHz
 ```
 
-2026-12-08 实测（F429，默认 5 mA 驱动、seq 3、faultphase 0、GPIO 直接寄存器写、
-块读 32 字/临界区）：
+2026-12-08 实测（F429，240 MHz CPU，默认 5 mA 驱动、seq 3、faultphase 0、
+GPIO 直接寄存器写、块读 32 字/临界区）：
 
 | 设置 | 实测时钟 | 内容 | 结果 |
 |---|---|---|---|
-| 1 MHz | 995 kHz | 64 KB × 1 | 通过，70.5 KB/s，waits 0 / faults 0 |
-| 1 MHz | 995 kHz | 1 MB × 1 | 通过，70.3 KB/s，0 faults |
-| 4 MHz | 3.91 MHz | 1 MB × 1 | 通过，188.5 KB/s，0 faults |
-| 4 MHz | 3.91 MHz | 1 MB × 3 | 通过，188.0 KB/s，0 faults，校验和一致 |
+| 1 MHz | 997 kHz | 1 MB × 1 | 通过，73.5 KB/s，waits 0 / faults 0 |
+| 8 MHz | 5.90 MHz | 1 MB × 1 | 通过，257.0 KB/s，0 faults |
+| 8 MHz | 5.90 MHz | 1 MB × 3 | 通过，256.0 KB/s，0 faults，校验和一致 |
 
 - **读长度不要超过目标 Flash 容量**：超出会访问未映射地址，AP 返回 FAULT。
-  F103C8T6 是 64 KB（优化前已验证 64 KB 读），F429 是 2 MB；
-- 设置高于约 4 MHz 时实际时钟不再上升：实际天花板约 3.91 MHz；
-- 时钟精度：10 k / 100 k / 500 k / 1 M / 2 M / 4 M 设置下实测
-  9993 / 99860 / 497883 / 995024 / 1980198 / 3913894 Hz，误差 ≤2.2%；
-- 单次传输的耗时（`swd perf`）：4 MHz 档读约 21.4 µs、写约 18.6 µs，
-  其中约 7 µs 是每比特 3 次 GPIO 寄存器访问的固定延迟——这是位翻转方式的上限，
+  F103C8T6 是 64 KB（160 MHz 固件下已验证 64 KB 读），F429 是 2 MB；
+- 设置高于约 6 MHz 时实际时钟不再上升：实际天花板约 5.90 MHz（240 MHz CPU）；
+- 时钟精度：10 k / 100 k / 500 k / 1 M / 2 M / 4 M / 8 M 设置下实测
+  9995 / 99910 / 498628 / 997008 / 1986097 / 3710575 / 5899705 Hz；
+  低频误差 ≤0.7%，4 MHz 档受延迟环 4 周期整数粒度影响偏低约 7%，8 MHz 档饱和；
+- 单次传输（`swd perf`）：8 MHz 档读约 15.5 µs、写约 12.4 µs；1 MHz 档读约 53.1 µs、
+  写约 50.8 µs。剩余固定开销主要是每比特 3 次 GPIO 寄存器访问的延迟，
   再往上需要 SPI 硬件时钟。
 
 ### B4 判读码
@@ -298,8 +298,9 @@ swd bench 0x08000000 1024 3     # 实际 3.91 MHz
 7. **GPIO 写路径、时钟与块读（2026-12-08）**：SWCLK/SWDIO/nRESET 全部改为直接写
    `GPIO_OUT_W1TS/W1TC` 寄存器（内联，无函数调用），每半周期固定开销从 ~335 ns
    降到 ~100 ns；`mem_read` 改为每 32 字一个块传输（临界区只进一次），去掉逐字
-   包装调用；时钟精度 10 kHz~4 MHz 误差 ≤2.2%，实际天花板约 3.91 MHz，
-   1 MHz 读约 70 KB/s、3.91 MHz 读约 188 KB/s；
+   包装调用；node CPU 提到 240 MHz 后固定开销按 ~16 周期建模，时钟精度
+   10 kHz~2 MHz 误差 ≤0.7%，实际上限约 5.90 MHz；1 MHz 读约 73 KB/s、
+   5.9 MHz 读约 257 KB/s；
 8. **turnaround 固定 1**：改成 2 以上会直接失败（实测 ack 4/FAULT）；
 9. **失败重连仍保留**：`swd_mem_read/write` 仍会在失败后重新 line reset 并重试
    最多 6 次，作为兜底；正常配置下不应触发。
@@ -349,7 +350,7 @@ NVS 键：
 - 多节点公平调度未实现（ISSUE-001，bridge 侧）；
 - 恢复出厂、参数“暂存→提交”、NVS 写失败上报未实现（P6）；
 - SWD 引擎已在 F103C8T6（64 KB）和 F429（2 MB，1 MB × 3 通过）上验证；
-  优化 GPIO 写路径与块读后 1 MHz 读约 70 KB/s、上限约 3.9 MHz（约 188 KB/s）；
+  node 固定 240 MHz，优化后 1 MHz 读约 73 KB/s、上限约 5.9 MHz（约 257 KB/s）；
 - P5 的 DAP 层仍需把 `DAP_TransferConfigure` 的重试语义接上；
 - 逻辑分析仪时序验证尚未做；
 - connect-under-reset 需要 nRESET 接 GPIO9（当前目标未接），旧板上验证过 3/3。

@@ -333,13 +333,14 @@ void swd_bitbang_set_clock(uint32_t hz)
         half = 2u;
     }
     s_half_cycles = half;
-    /* Measured on this port with direct register writes: one loop iteration
-     * costs ~4 CPU cycles and each half period carries ~100 ns of fixed
-     * overhead (two register stores plus the loop setup). Fitting both keeps
-     * the real clock within a few percent from 10 kHz to ~2 MHz; above that
-     * the loop bottoms out at one iteration and the clock saturates near
-     * 4 MHz. */
-    uint32_t overhead = cpu_hz / 10000000u; /* ~100 ns in CPU cycles */
+    /* Measured with direct register writes: one loop iteration costs ~4 CPU
+     * cycles and each half period carries ~16 CPU cycles of fixed overhead
+     * (two register stores, loop setup and branches). The overhead is a
+     * cycle count, not a time: fitting it as cpu_hz/1e7 made the 240 MHz
+     * build run ~7% fast. With a constant the clock stays within a few
+     * percent from 10 kHz up to the saturation point (~5.9 MHz at
+     * 240 MHz). */
+    const uint32_t overhead = 16u;
     if (half > overhead + 4u) {
         s_half_iters = (half - overhead + 2u) / 4u;
     } else {

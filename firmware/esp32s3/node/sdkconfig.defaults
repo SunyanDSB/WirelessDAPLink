@@ -11,5 +11,11 @@ CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
 CONFIG_FREERTOS_UNICORE=n
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 
+# 240 MHz CPU: the SWD bit-bang delay loop runs from the CPU clock, and this
+# raises the attainable SWCLK ceiling from ~3.9 MHz to ~5.9 MHz. Keep power
+# management (DFS) off: a mid-transfer frequency change breaks the SWD timing.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240
+
 # 4 MB flash (dual OTA slots)
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
