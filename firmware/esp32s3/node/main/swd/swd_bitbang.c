@@ -1,6 +1,5 @@
 #include "swd/swd_bitbang.h"
 
-#include "driver/dedic_gpio.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_clk_tree.h"
@@ -30,17 +29,12 @@
 #warning "SWD pins above GPIO19 may conflict with USB on ESP32-S3"
 #endif
 
-/* Bundle value: bit0 = SWCLK, bit1 = nRESET. The nRESET bit is kept in
- * s_nrst so that clocking the line never releases an asserted reset (the
- * connect-under-reset probe needs both at once). */
-#define CLK_HIGH_VALUE 0x1u
-#define NRST_HIGH_VALUE 0x2u
-#define BUNDLE_MASK 0x3u
-
-static dedic_gpio_bundle_handle_t s_bundle;
-static uint32_t s_nrst = NRST_HIGH_VALUE;
-static uint32_t s_bundle_mask = BUNDLE_MASK;
+/* All three pins are driven through the GPIO registers directly. s_nrst is
+ * the reset line level (1 = released) so that clocking never disturbs it. */
+static uint32_t s_nrst = 1u;
 static bool s_nrst_float;
+static bool s_inited;
+static bool s_pins_ok;
 static uint32_t s_half_cycles;
 static uint32_t s_half_iters;
 static uint32_t s_clock_hz;
@@ -177,19 +171,42 @@ int swd_bitbang_idle_clocks(void)
     return s_idle_clocks;
 }
 
-static inline void bundle_write(uint32_t value)
+/* Direct register writes: gpio_set_level()/dedic_gpio_bundle_write() are
+ * function calls whose combined overhead (~335 ns per half period) capped
+ * the clock near 1.4 MHz. One store to the W1TS/W1TC register per edge
+ * removes that, leaving the calibrated delay loop to set the period. */
+static inline IRAM_ATTR void pin_write(uint32_t gpio, int level)
 {
-    dedic_gpio_bundle_write(s_bundle, s_bundle_mask, value);
+    if (level) {
+        REG_WRITE(GPIO_OUT_W1TS_REG, 1u << gpio);
+    } else {
+        REG_WRITE(GPIO_OUT_W1TC_REG, 1u << gpio);
+    }
 }
 
 static inline IRAM_ATTR void clk_high(void)
 {
-    bundle_write(CLK_HIGH_VALUE | s_nrst);
+    REG_WRITE(GPIO_OUT_W1TS_REG, 1u << SWCLK_GPIO);
 }
 
 static inline IRAM_ATTR void clk_low(void)
 {
-    bundle_write(s_nrst);
+    REG_WRITE(GPIO_OUT_W1TC_REG, 1u << SWCLK_GPIO);
+}
+
+static inline IRAM_ATTR void swdio_write(int level)
+{
+    pin_write(SWDIO_GPIO, level);
+}
+
+static inline IRAM_ATTR int swdio_read(void)
+{
+    return (int)((REG_READ(GPIO_IN_REG) >> SWDIO_GPIO) & 1u);
+}
+
+static inline IRAM_ATTR void nrst_write(int level)
+{
+    pin_write(NRESET_GPIO, level);
 }
 
 /* Direct register access: gpio_set_direction() costs ~1.7 us per call on this
@@ -244,7 +261,7 @@ static inline IRAM_ATTR void sw_clock_cycle(void)
 
 static inline IRAM_ATTR void sw_write_bit(int bit)
 {
-    gpio_set_level(SWDIO_GPIO, bit);
+    swdio_write(bit);
     clk_low();
     delay_half();
     clk_high();
@@ -258,7 +275,7 @@ static inline IRAM_ATTR int sw_read_bit(void)
         /* Sample right after the falling edge (worst for ringing, useful to
          * prove where the target changes data). */
         clk_low();
-        bit = gpio_get_level(SWDIO_GPIO);
+        bit = swdio_read();
         delay_half();
         clk_high();
         delay_half();
@@ -270,14 +287,14 @@ static inline IRAM_ATTR int sw_read_bit(void)
         clk_low();
         delay_half();
         clk_high();
-        bit = gpio_get_level(SWDIO_GPIO);
+        bit = swdio_read();
         delay_half();
         return bit;
     }
     /* CMSIS-DAP: sample at the end of the low phase, before the rising edge. */
     clk_low();
     delay_half();
-    bit = gpio_get_level(SWDIO_GPIO);
+    bit = swdio_read();
     clk_high();
     delay_half();
     return bit;
@@ -290,13 +307,12 @@ static inline IRAM_ATTR void apply_idle_clocks(void)
     if (n <= 0) {
         return;
     }
-    gpio_set_level(SWDIO_GPIO, 0);
+    swdio_write(0);
     for (int i = 0; i < n; i++) {
         sw_clock_cycle();
     }
-    gpio_set_level(SWDIO_GPIO, 1);
+    swdio_write(1);
 }
-
 void swd_bitbang_set_clock(uint32_t hz)
 {
     if (hz < 10000u) {
@@ -319,13 +335,13 @@ void swd_bitbang_set_clock(uint32_t hz)
         half = 2u;
     }
     s_half_cycles = half;
-    /* Measured on this port: one loop iteration costs ~4 CPU cycles and each
-     * half period also carries ~335 ns of fixed GPIO/call overhead (the
-     * bundle write, the SWDIO level call and the loop setup). Fitting both
-     * keeps the real clock within a few percent from 10 kHz to 1 MHz; above
-     * that the fixed overhead dominates and the clock saturates near
-     * 1.4 MHz. */
-    uint32_t overhead = cpu_hz / 3000000u; /* 335 ns in CPU cycles */
+    /* Measured on this port with direct register writes: one loop iteration
+     * costs ~4 CPU cycles and each half period carries ~100 ns of fixed
+     * overhead (two register stores plus the loop setup). Fitting both keeps
+     * the real clock within a few percent from 10 kHz to ~2 MHz; above that
+     * the loop bottoms out at one iteration and the clock saturates near
+     * 4 MHz. */
+    uint32_t overhead = cpu_hz / 10000000u; /* ~100 ns in CPU cycles */
     if (half > overhead + 4u) {
         s_half_iters = (half - overhead + 2u) / 4u;
     } else {
@@ -342,10 +358,6 @@ uint32_t swd_bitbang_clock(void)
 
 void swd_bitbang_init(void)
 {
-    if (s_bundle != NULL) {
-        return;
-    }
-
     const gpio_config_t io = {
         .pin_bit_mask = 1ULL << SWDIO_GPIO,
         .mode = GPIO_MODE_INPUT_OUTPUT,
@@ -355,7 +367,15 @@ void swd_bitbang_init(void)
     };
     ESP_ERROR_CHECK(gpio_config(&io));
 
-    const int gpios[2] = {SWCLK_GPIO, NRESET_GPIO};
+    const gpio_config_t out = {
+        .pin_bit_mask = (1ULL << SWCLK_GPIO) | (1ULL << NRESET_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&out));
+
     if (s_nrst_float) {
         /* Leave the reset pin alone (input, no pulls). Some targets share
          * NRST with a supervisor or another debugger and must not be driven
@@ -369,26 +389,23 @@ void swd_bitbang_init(void)
         };
         ESP_ERROR_CHECK(gpio_config(&nrst_in));
     }
-    const dedic_gpio_bundle_config_t bundle_cfg = {
-        .gpio_array = gpios,
-        .array_size = s_nrst_float ? 1 : 2,
-        .flags = {.out_en = 1},
-    };
-    ESP_ERROR_CHECK(dedic_gpio_new_bundle(&bundle_cfg, &s_bundle));
-    s_bundle_mask = s_nrst_float ? 0x1u : BUNDLE_MASK;
 
-    apply_drive();
+    clk_high(); /* clock idles high */
     if (!s_nrst_float) {
-        s_nrst = NRST_HIGH_VALUE;
+        nrst_write((int)s_nrst);
     }
-    bundle_write(CLK_HIGH_VALUE | s_nrst); /* clock idles high */
-    swd_bitbang_set_clock(CONFIG_WL_SWD_CLOCK_HZ);
+    apply_drive();
+    s_pins_ok = true;
 
-    ESP_LOGI(TAG, "pins: SWDIO %d, SWCLK %d, nRESET %d, clock %lu Hz "
-                  "(cpu %lu Hz, half %lu cycles, drive %d)",
-             SWDIO_GPIO, SWCLK_GPIO, NRESET_GPIO,
-             (unsigned long)s_clock_hz, (unsigned long)s_cpu_hz,
-             (unsigned long)s_half_cycles, s_drive_cap);
+    if (!s_inited) {
+        s_inited = true;
+        swd_bitbang_set_clock(CONFIG_WL_SWD_CLOCK_HZ);
+        ESP_LOGI(TAG, "pins: SWDIO %d, SWCLK %d, nRESET %d, clock %lu Hz "
+                      "(cpu %lu Hz, half %lu cycles, drive %d)",
+                 SWDIO_GPIO, SWCLK_GPIO, NRESET_GPIO,
+                 (unsigned long)s_clock_hz, (unsigned long)s_cpu_hz,
+                 (unsigned long)s_half_cycles, s_drive_cap);
+    }
 }
 
 void swd_line_reset(void)
@@ -396,12 +413,12 @@ void swd_line_reset(void)
     portENTER_CRITICAL(&s_xfer_mux);
     restart_clock();
     io_output();
-    gpio_set_level(SWDIO_GPIO, 1);
+    swdio_write(1);
     for (int i = 0; i < 56; i++) {
         sw_clock_cycle();
     }
     if (s_seq_variant != 3) {
-        gpio_set_level(SWDIO_GPIO, 0);
+        swdio_write(0);
         for (int i = 0; i < 4; i++) {
             sw_clock_cycle();
         }
@@ -434,7 +451,7 @@ void swd_idle_clocks(int clocks)
     portENTER_CRITICAL(&s_xfer_mux);
     restart_clock();
     io_output();
-    gpio_set_level(SWDIO_GPIO, 0);
+    swdio_write(0);
     for (int i = 0; i < clocks; i++) {
         sw_clock_cycle();
     }
@@ -446,7 +463,7 @@ void swd_idle_clocks_high(int clocks)
     portENTER_CRITICAL(&s_xfer_mux);
     restart_clock();
     io_output();
-    gpio_set_level(SWDIO_GPIO, 1);
+    swdio_write(1);
     for (int i = 0; i < clocks; i++) {
         sw_clock_cycle();
     }
@@ -468,9 +485,8 @@ void swd_bitbang_set_reset(bool asserted)
         return; /* the reset pin is deliberately left as an input */
     }
     swd_bitbang_init();
-    s_nrst = asserted ? 0u : NRST_HIGH_VALUE;
-    /* Keep the clock idle high; only the reset bit changes. */
-    bundle_write(CLK_HIGH_VALUE | s_nrst);
+    s_nrst = asserted ? 0u : 1u;
+    nrst_write((int)s_nrst);
 }
 
 void swd_bitbang_set_nrst_float(bool floating)
@@ -478,15 +494,11 @@ void swd_bitbang_set_nrst_float(bool floating)
     if (floating == s_nrst_float) {
         return;
     }
-    if (s_bundle != NULL) {
-        dedic_gpio_del_bundle(s_bundle);
-        s_bundle = NULL;
-    }
     s_nrst_float = floating;
     if (!floating) {
-        s_nrst = NRST_HIGH_VALUE;
+        s_nrst = 1u;
     }
-    swd_bitbang_init();
+    swd_bitbang_init(); /* reconfigures the reset pin for the new mode */
 }
 
 bool swd_bitbang_nrst_floating(void)
@@ -508,7 +520,7 @@ uint32_t swd_bitbang_nrst_read(void)
 
 static int swd_xfer_locked(uint8_t req, uint32_t *data, bool write)
 {
-    if (s_bundle == NULL) {
+    if (!s_pins_ok) {
         return SWD_XFER_ERROR;
     }
     if ((req & 0x01u) == 0 || (req & 0x80u) == 0) {
@@ -551,7 +563,7 @@ static int swd_xfer_locked(uint8_t req, uint32_t *data, bool write)
                 parity += b;
             }
             sw_write_bit((int)(parity & 1u));
-            gpio_set_level(SWDIO_GPIO, 1);
+            swdio_write(1);
             apply_idle_clocks();
             return SWD_ACK_OK;
         }
@@ -568,7 +580,7 @@ static int swd_xfer_locked(uint8_t req, uint32_t *data, bool write)
             sw_clock_cycle();
         }
         io_output();
-        gpio_set_level(SWDIO_GPIO, 1);
+        swdio_write(1);
         if ((parity & 1u) != p) {
             return SWD_XFER_ERROR;
         }
@@ -598,13 +610,13 @@ static int swd_xfer_locked(uint8_t req, uint32_t *data, bool write)
             }
             io_output();
             if (clock_data) {
-                gpio_set_level(SWDIO_GPIO, 0);
+                swdio_write(0);
                 for (int i = 0; i < 33; i++) {
                     sw_clock_cycle();
                 }
             }
         }
-        gpio_set_level(SWDIO_GPIO, 1);
+        swdio_write(1);
         return ack == 2u ? SWD_ACK_WAIT : SWD_ACK_FAULT;
     }
 
@@ -614,7 +626,7 @@ static int swd_xfer_locked(uint8_t req, uint32_t *data, bool write)
         sw_clock_cycle();
     }
     io_output();
-    gpio_set_level(SWDIO_GPIO, 1);
+    swdio_write(1);
     return SWD_XFER_ERROR;
 }
 
@@ -659,7 +671,7 @@ int swd_bitbang_capture(uint8_t req, char *out, int count)
     out[n] = '\0';
 
     io_output();
-    gpio_set_level(SWDIO_GPIO, 1);
+    swdio_write(1);
     return n;
 }
 
@@ -715,10 +727,10 @@ int swd_bitbang_tx_check(uint8_t req, char *out, int count)
     io_output();
     for (int i = 0; i < count; i++) {
         sw_write_bit((req >> i) & 1u);
-        out[i] = gpio_get_level(SWDIO_GPIO) ? '1' : '0';
+        out[i] = swdio_read() ? '1' : '0';
     }
     out[count] = '\0';
-    gpio_set_level(SWDIO_GPIO, 1);
+    swdio_write(1);
     portEXIT_CRITICAL(&s_xfer_mux);
     return count;
 }
@@ -829,12 +841,12 @@ void swd_bitbang_io_out(uint32_t hz, uint32_t duration_ms)
     uint32_t cycles = (uint32_t)(((uint64_t)hz * duration_ms) / 1000u);
     io_output();
     for (uint32_t i = 0; i < cycles; i++) {
-        gpio_set_level(SWDIO_GPIO, 0);
+        swdio_write(0);
         esp_rom_delay_us(half_us);
-        gpio_set_level(SWDIO_GPIO, 1);
+        swdio_write(1);
         esp_rom_delay_us(half_us);
     }
-    gpio_set_level(SWDIO_GPIO, 1);
+    swdio_write(1);
 }
 
 int swd_bitbang_loopback(int cycles)
@@ -926,29 +938,16 @@ int swd_bitbang_nrst_mv(void)
     swd_bitbang_init();
     bool was_float = s_nrst_float;
     uint32_t nrst = s_nrst;
-    uint32_t hz = s_clock_hz;
 
     if (!was_float) {
-        swd_bitbang_set_nrst_float(true); /* input, no pulls */
+        s_nrst_float = true;
+        swd_bitbang_init(); /* NRESET as input, no pulls */
     }
     int mv = measure_mv(NRESET_GPIO, 0);
 
-    if (!was_float) {
-        swd_bitbang_set_nrst_float(false);
-        swd_bitbang_set_clock(hz); /* re-init reset it to the Kconfig value */
-        s_nrst = nrst;
-        bundle_write(CLK_HIGH_VALUE | s_nrst);
-    } else {
-        /* The ADC left the pad in analog mode; restore the input. */
-        const gpio_config_t nrst_in = {
-            .pin_bit_mask = 1ULL << NRESET_GPIO,
-            .mode = GPIO_MODE_INPUT,
-            .pull_up_en = GPIO_PULLUP_DISABLE,
-            .pull_down_en = GPIO_PULLDOWN_DISABLE,
-            .intr_type = GPIO_INTR_DISABLE,
-        };
-        ESP_ERROR_CHECK(gpio_config(&nrst_in));
-    }
+    s_nrst_float = was_float;
+    s_nrst = nrst;
+    swd_bitbang_init(); /* the ADC took the pad; restore the pin modes */
     return mv;
 }
 
@@ -961,16 +960,8 @@ void swd_bitbang_voltage(int *swdio_mv, int *swclk_mv)
     int io = measure_mv(SWDIO_GPIO, -1);
     int clk = measure_mv(SWCLK_GPIO, 1);
 
-    /* The ADC took over both pads; rebuild the GPIO and bundle setup. The
-     * rebuild resets the clock and the nRESET state, so restore both. */
-    uint32_t hz = s_clock_hz;
-    uint32_t nrst = s_nrst;
-    dedic_gpio_del_bundle(s_bundle);
-    s_bundle = NULL;
+    /* The ADC took over both pads; restore the GPIO modes. */
     swd_bitbang_init();
-    swd_bitbang_set_clock(hz);
-    s_nrst = nrst;
-    bundle_write(CLK_HIGH_VALUE | s_nrst);
 
     if (swdio_mv != NULL) {
         *swdio_mv = io;
