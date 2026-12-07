@@ -5,6 +5,8 @@
 >
 > 已知未解决的问题记录在 [issues.md](issues.md)。
 >
+> 分设备闭环调试手册：[RP2040](debug-rp2040.md)、[bridge](debug-bridge.md)、[node](debug-node.md)。
+>
 > 本文件定义共享前置、阶段门禁、跨固件接口冻结点和全局前置条件。
 > 三份固件各自的详细任务：
 >

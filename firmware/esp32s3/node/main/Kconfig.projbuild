@@ -37,17 +37,17 @@ menu "WirelessDAPLink node"
     config WL_SWD_SWDIO_GPIO
         int "SWDIO GPIO"
         range 0 48
-        default 6
+        default 15
 
     config WL_SWD_SWCLK_GPIO
         int "SWCLK GPIO"
         range 0 48
-        default 7
+        default 16
 
     config WL_SWD_NRESET_GPIO
         int "SWD nRESET GPIO"
         range 0 48
-        default 8
+        default 9
 
     config WL_SWD_CLOCK_HZ
         int "SWD clock (Hz)"

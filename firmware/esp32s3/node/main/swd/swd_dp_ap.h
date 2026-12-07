@@ -30,6 +30,15 @@ int swd_reset_target(uint32_t *idcode);
 void swd_set_retries(uint32_t retries);
 uint32_t swd_get_retries(void);
 
+/* Diagnostics: number of WAIT/FAULT responses seen since the last reset. */
+void swd_reset_ack_stats(void);
+uint32_t swd_wait_count(void);
+uint32_t swd_fault_count(void);
+
+/* Gap between consecutive DRW transfers inside a block read (us). */
+void swd_set_word_gap_us(uint32_t us);
+uint32_t swd_get_word_gap_us(void);
+
 /* SWD clock, clamped to 100 kHz..10 MHz. */
 void swd_set_clock_hz(uint32_t hz);
 uint32_t swd_get_clock_hz(void);
