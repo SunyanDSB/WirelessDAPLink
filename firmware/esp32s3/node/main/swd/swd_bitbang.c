@@ -5,12 +5,17 @@
 #include "esp_clk_tree.h"
 #include "esp_cpu.h"
 #include "esp_log.h"
+#include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hal/dedic_gpio_cpu_ll.h"
+#include "hal/dedic_gpio_ll.h"
+#include "esp_private/periph_ctrl.h"
 #include "sdkconfig.h"
 #include "soc/clk_tree_defs.h"
+#include "soc/dedic_gpio_periph.h"
 #include "soc/gpio_reg.h"
 #include "soc/soc.h"
 
@@ -35,6 +40,7 @@ static uint32_t s_nrst = 1u;
 static bool s_nrst_float;
 static bool s_inited;
 static bool s_pins_ok;
+static bool s_dedic_clk_on;
 static uint32_t s_half_cycles;
 static uint32_t s_half_iters;
 static uint32_t s_clock_hz;
@@ -184,14 +190,16 @@ static inline IRAM_ATTR void pin_write(uint32_t gpio, int level)
     }
 }
 
+/* SWCLK is routed to dedicated GPIO output channel 0: one Xtensa instruction
+ * (ee.wr_mask_gpio_out) per edge instead of a ~100 ns APB store. */
 static inline IRAM_ATTR void clk_high(void)
 {
-    REG_WRITE(GPIO_OUT_W1TS_REG, 1u << SWCLK_GPIO);
+    dedic_gpio_cpu_ll_write_mask(1u, 1u);
 }
 
 static inline IRAM_ATTR void clk_low(void)
 {
-    REG_WRITE(GPIO_OUT_W1TC_REG, 1u << SWCLK_GPIO);
+    dedic_gpio_cpu_ll_write_mask(1u, 0u);
 }
 
 static inline IRAM_ATTR void swdio_write(int level)
@@ -199,6 +207,10 @@ static inline IRAM_ATTR void swdio_write(int level)
     pin_write(SWDIO_GPIO, level);
 }
 
+/* SWDIO output stays a plain GPIO (direction must switch for the ACK/data
+ * phases). Sampling uses the GPIO_IN register: on this chip the dedicated
+ * GPIO input instruction (ee.get_gpio_in) measured slower than the register
+ * read, so the dedicated input channel is not used. */
 static inline IRAM_ATTR int swdio_read(void)
 {
     return (int)((REG_READ(GPIO_IN_REG) >> SWDIO_GPIO) & 1u);
@@ -355,6 +367,26 @@ uint32_t swd_bitbang_clock(void)
     return s_clock_hz;
 }
 
+/* Route SWCLK to dedicated output channel 0 and SWDIO to dedicated input
+ * channel 0. This firmware is the only dedicated-GPIO user on the node, so
+ * channel 0 of each direction is free; dedicated GPIO is per-core, and the
+ * SWD worker is pinned to core 1. The register clock must be enabled once on
+ * ESP32-S3 (SOC_DEDIC_PERIPH_ALWAYS_ENABLE is not set). */
+static void dedic_pins_setup(void)
+{
+    if (!s_dedic_clk_on) {
+        PERIPH_RCC_ATOMIC() {
+            dedic_gpio_ll_enable_bus_clock(true);
+            dedic_gpio_ll_reset_register();
+        }
+        s_dedic_clk_on = true;
+    }
+    const int core = esp_cpu_get_core_id();
+    const int out_sig =
+        dedic_gpio_periph_signals.cores[core].out_sig_per_channel[0];
+    esp_rom_gpio_connect_out_signal(SWCLK_GPIO, out_sig, false, false);
+}
+
 void swd_bitbang_init(void)
 {
     const gpio_config_t io = {
@@ -389,6 +421,7 @@ void swd_bitbang_init(void)
         ESP_ERROR_CHECK(gpio_config(&nrst_in));
     }
 
+    dedic_pins_setup();
     clk_high(); /* clock idles high */
     if (!s_nrst_float) {
         nrst_write((int)s_nrst);
