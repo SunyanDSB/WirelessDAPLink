@@ -89,6 +89,7 @@ static void usage(void)
            "       swd nrst [0|1|z]\n"
            "       swd clkcheck [cycles]\n"
            "       swd probe [req] [order]\n"
+           "       swd perf [n]\n"
            "       swd txcheck [req]\n"
            "       swd scan\n"
            "       swd selftest\n"
@@ -209,6 +210,37 @@ static int do_txcheck(int argc, char **argv)
     swd_bitbang_tx_check((uint8_t)req, bits, 8);
     printf("tx 0x%02lx driven %s (LSB first, read back from the pad)\n",
            (unsigned long)req, bits);
+    return 0;
+}
+
+static int do_perf(int argc, char **argv)
+{
+    int n = argc > 2 ? (int)strtoul(argv[2], NULL, 0) : 2000;
+    if (n < 1) {
+        n = 1;
+    }
+    uint32_t id = 0;
+    if (swd_connect(&id) != 0) {
+        printf("no target\n");
+        return 1;
+    }
+
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < n; i++) {
+        (void)swd_dp_read(0x00, &id);
+    }
+    int64_t dt = esp_timer_get_time() - t0;
+    printf("dp read : %d transfers in %lld us -> %.2f us each (clock %lu Hz)\n",
+           n, (long long)dt, (double)dt / n,
+           (unsigned long)swd_get_clock_hz());
+
+    t0 = esp_timer_get_time();
+    for (int i = 0; i < n; i++) {
+        (void)swd_dp_write(0x04, 0x50000000u);
+    }
+    dt = esp_timer_get_time() - t0;
+    printf("dp write: %d transfers in %lld us -> %.2f us each\n", n,
+           (long long)dt, (double)dt / n);
     return 0;
 }
 
@@ -639,6 +671,7 @@ static int do_bench(int argc, char **argv)
     uint32_t errors = 0;
     uint32_t sum = 0;
     swd_reset_ack_stats();
+    swd_bitbang_reset_block_waits();
     int64_t start_us = esp_timer_get_time();
 
     for (uint32_t iter = 0; iter < iters && errors == 0; iter++) {
@@ -658,9 +691,10 @@ static int do_bench(int argc, char **argv)
 
     int64_t elapsed_us = esp_timer_get_time() - start_us;
     if (errors != 0) {
-        printf("read %lu KB x %lu failed (errors %lu, waits %lu, faults %lu)\n",
+        printf("read %lu KB x %lu failed (errors %lu, waits %lu, blk_waits %lu, faults %lu)\n",
                (unsigned long)kb, (unsigned long)iters,
                (unsigned long)errors, (unsigned long)swd_wait_count(),
+               (unsigned long)swd_bitbang_block_waits(),
                (unsigned long)swd_fault_count());
         free(buf);
         return 1;
@@ -668,10 +702,11 @@ static int do_bench(int argc, char **argv)
 
     double kbytes = (double)total * (double)iters / 1024.0;
     double rate = elapsed_us > 0 ? kbytes / ((double)elapsed_us / 1e6) : 0.0;
-    printf("read %lu KB x %lu in %ld ms: %.1f KB/s, sum 0x%08lx, waits %lu, faults %lu\n",
+    printf("read %lu KB x %lu in %ld ms: %.1f KB/s, sum 0x%08lx, waits %lu, blk_waits %lu, faults %lu\n",
            (unsigned long)kb, (unsigned long)iters,
            (long)(elapsed_us / 1000), rate, (unsigned long)sum,
            (unsigned long)swd_wait_count(),
+           (unsigned long)swd_bitbang_block_waits(),
            (unsigned long)swd_fault_count());
 
     free(buf);
@@ -740,6 +775,9 @@ static int do_swd(int argc, char **argv)
     }
     if (strcmp(argv[1], "probe") == 0) {
         return run_on_worker(do_probe, argc, argv);
+    }
+    if (strcmp(argv[1], "perf") == 0) {
+        return run_on_worker(do_perf, argc, argv);
     }
     if (strcmp(argv[1], "txcheck") == 0) {
         return run_on_worker(do_txcheck, argc, argv);

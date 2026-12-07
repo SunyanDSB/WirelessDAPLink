@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* SWD bit-bang layer.
@@ -93,6 +94,17 @@ uint32_t swd_bitbang_nrst_read(void);
  * Returns SWD_ACK_* or SWD_XFER_ERROR on a protocol violation (bad ACK).
  */
 int swd_xfer(uint8_t req, uint32_t *data, bool write);
+
+/* Run `count` consecutive read transfers with the same request while holding
+ * the timing-critical section only once. WAIT responses are retried inline.
+ * On OK every value is filled; on an error the transfer stops and *done is
+ * the number of completed words. Returns SWD_ACK_* or SWD_XFER_ERROR. */
+int swd_xfer_read_block(uint8_t req, uint32_t *values, size_t count,
+                        size_t *done);
+
+/* WAIT responses retried inside swd_xfer_read_block() (diagnostics). */
+uint32_t swd_bitbang_block_waits(void);
+void swd_bitbang_reset_block_waits(void);
 
 /* Send `req` and capture SWDIO after the turnaround, one sample per clock.
  * Writes a '0'/'1' string into `out` (NUL terminated) and returns its

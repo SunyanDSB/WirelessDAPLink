@@ -132,6 +132,7 @@ python tools\loopback.py --port COM51 --rate-kbps 8 --seconds 60
 | `swd write <addr> <val>` | 通过 AP 写内存 |
 | `swd bench <addr> [kb] [iters]` | 批量读，统计吞吐与错误 |
 | `swd probe [req] [order]` | 原始请求抓 80 个时钟采样 |
+| `swd perf [n]` | 计时 n 次 DP 读/写传输，测单次传输耗时 |
 | `swd scan` | 扫描哪些请求字节能收到 ACK |
 | `swd selftest` | DP 读写自检 |
 | `swd dpw/apw/apr <addr> ...` | DP/AP 单寄存器读写 |
@@ -244,21 +245,24 @@ swd clock 4000000
 swd bench 0x08000000 1024 3     # 实际 3.91 MHz
 ```
 
-2026-12-08 实测（F429，默认 5 mA 驱动、seq 3、faultphase 0、GPIO 直接寄存器写）：
+2026-12-08 实测（F429，默认 5 mA 驱动、seq 3、faultphase 0、GPIO 直接寄存器写、
+块读 32 字/临界区）：
 
 | 设置 | 实测时钟 | 内容 | 结果 |
 |---|---|---|---|
-| 1 MHz | 995 kHz | 64 KB × 1 | 通过，62.2 KB/s，waits 0 / faults 0 |
-| 1 MHz | 995 kHz | 1 MB × 1 | 通过，62.0 KB/s，0 faults |
-| 4 MHz | 3.91 MHz | 1 MB × 1 | 通过，136.6 KB/s，0 faults |
-| 4 MHz | 3.91 MHz | 1 MB × 3 | 通过，136.5 KB/s，0 faults，校验和一致 |
+| 1 MHz | 995 kHz | 64 KB × 1 | 通过，70.5 KB/s，waits 0 / faults 0 |
+| 1 MHz | 995 kHz | 1 MB × 1 | 通过，70.3 KB/s，0 faults |
+| 4 MHz | 3.91 MHz | 1 MB × 1 | 通过，188.5 KB/s，0 faults |
+| 4 MHz | 3.91 MHz | 1 MB × 3 | 通过，188.0 KB/s，0 faults，校验和一致 |
 
 - **读长度不要超过目标 Flash 容量**：超出会访问未映射地址，AP 返回 FAULT。
   F103C8T6 是 64 KB（优化前已验证 64 KB 读），F429 是 2 MB；
-- 设置高于约 4 MHz 时实际时钟不再上升：每个半周期约 100 ns 固定开销
-  （两次寄存器写 + 循环建立），实际天花板约 3.91 MHz；
+- 设置高于约 4 MHz 时实际时钟不再上升：实际天花板约 3.91 MHz；
 - 时钟精度：10 k / 100 k / 500 k / 1 M / 2 M / 4 M 设置下实测
-  9993 / 99860 / 497883 / 995024 / 1980198 / 3913894 Hz，误差 ≤2.2%。
+  9993 / 99860 / 497883 / 995024 / 1980198 / 3913894 Hz，误差 ≤2.2%；
+- 单次传输的耗时（`swd perf`）：4 MHz 档读约 21.4 µs、写约 18.6 µs，
+  其中约 7 µs 是每比特 3 次 GPIO 寄存器访问的固定延迟——这是位翻转方式的上限，
+  再往上需要 SPI 硬件时钟。
 
 ### B4 判读码
 
@@ -291,10 +295,11 @@ swd bench 0x08000000 1024 3     # 实际 3.91 MHz
    目标把请求位采错，DP 进入协议错误态。把 SWDIO/SWCLK 驱动强度降到 **5 mA**
    （`swd drive 0`，现为默认）；反过来设 `drive 3`（40 mA）会 100% 失败，
    `sample 1`（下降沿后立即采样）也会 100% 失败，可作为对照实验；
-7. **GPIO 写路径与时钟（2026-12-08）**：SWCLK/SWDIO/nRESET 全部改为直接写
+7. **GPIO 写路径、时钟与块读（2026-12-08）**：SWCLK/SWDIO/nRESET 全部改为直接写
    `GPIO_OUT_W1TS/W1TC` 寄存器（内联，无函数调用），每半周期固定开销从 ~335 ns
-   降到 ~100 ns；时钟精度 10 kHz~4 MHz 误差 ≤2.2%，实际天花板约 3.91 MHz，
-   1 MHz 读约 62 KB/s、3.91 MHz 读约 136 KB/s；
+   降到 ~100 ns；`mem_read` 改为每 32 字一个块传输（临界区只进一次），去掉逐字
+   包装调用；时钟精度 10 kHz~4 MHz 误差 ≤2.2%，实际天花板约 3.91 MHz，
+   1 MHz 读约 70 KB/s、3.91 MHz 读约 188 KB/s；
 8. **turnaround 固定 1**：改成 2 以上会直接失败（实测 ack 4/FAULT）；
 9. **失败重连仍保留**：`swd_mem_read/write` 仍会在失败后重新 line reset 并重试
    最多 6 次，作为兜底；正常配置下不应触发。
@@ -344,7 +349,7 @@ NVS 键：
 - 多节点公平调度未实现（ISSUE-001，bridge 侧）；
 - 恢复出厂、参数“暂存→提交”、NVS 写失败上报未实现（P6）；
 - SWD 引擎已在 F103C8T6（64 KB）和 F429（2 MB，1 MB × 3 通过）上验证；
-  优化 GPIO 写路径后 1 MHz 读约 62 KB/s、上限约 3.9 MHz（约 136 KB/s）；
+  优化 GPIO 写路径与块读后 1 MHz 读约 70 KB/s、上限约 3.9 MHz（约 188 KB/s）；
 - P5 的 DAP 层仍需把 `DAP_TransferConfigure` 的重试语义接上；
 - 逻辑分析仪时序验证尚未做；
 - connect-under-reset 需要 nRESET 接 GPIO9（当前目标未接），旧板上验证过 3/3。

@@ -35,6 +35,11 @@
 
 #define WAIT_DELAY_US 2u
 
+/* Words per block transfer in mem_read_once(). One block holds the timing
+ * critical section once; 32 words is ~0.4 ms at 3.9 MHz and ~1.5 ms at
+ * 1 MHz, short enough not to starve the other core-1 work. */
+#define READ_CHUNK_WORDS 32u
+
 /* Internal return codes; callers only care about 0 vs non-zero. */
 #define ERR_WAIT (-1)
 #define ERR_PROTOCOL (-2)
@@ -342,20 +347,28 @@ static int mem_read_once(uint32_t addr, void *buf, size_t len)
     /* AP reads are posted: ap_point_to() already returned the TAR value, so
      * each read below returns the previous address's data. A failed transfer
      * locks the DP until a line reset, so fail out and let the caller retry
-     * the whole transfer from a fresh connection. */
+     * the whole transfer from a fresh connection. Block transfers hold the
+     * critical section once per chunk instead of once per word. */
+    const uint8_t req = req_byte(true, true, AP_DRW);
     size_t i = 0;
     while (i < words) {
+        size_t n = words - i;
+        if (n > READ_CHUNK_WORDS) {
+            n = READ_CHUNK_WORDS;
+        }
+        size_t done = 0;
+        int ack = swd_xfer_read_block(req, &out[i], n, &done);
+        if (ack != SWD_ACK_OK) {
+            ESP_LOGW(TAG, "read failed at word %u (ack %d)",
+                     (unsigned)(i + done), ack);
+            return ack == SWD_ACK_WAIT ? ERR_WAIT
+                   : ack == SWD_ACK_FAULT ? ERR_FAULT
+                                          : ERR_PROTOCOL;
+        }
+        i += n;
         if (s_word_gap_us != 0) {
             esp_rom_delay_us(s_word_gap_us);
         }
-        uint32_t v = 0;
-        rc = swd_ap_read(AP_DRW, &v);
-        if (rc != 0) {
-            ESP_LOGW(TAG, "read failed at word %u (ack %lu)", (unsigned)i,
-                     (unsigned long)swd_last_ack());
-            return rc;
-        }
-        out[i++] = v;
     }
     rc = check_errors();
     return rc;

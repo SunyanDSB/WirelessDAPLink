@@ -261,41 +261,39 @@ static inline IRAM_ATTR void sw_clock_cycle(void)
 
 static inline IRAM_ATTR void sw_write_bit(int bit)
 {
-    swdio_write(bit);
+    if (bit) {
+        REG_WRITE(GPIO_OUT_W1TS_REG, 1u << SWDIO_GPIO);
+    } else {
+        REG_WRITE(GPIO_OUT_W1TC_REG, 1u << SWDIO_GPIO);
+    }
     clk_low();
     delay_half();
     clk_high();
     delay_half();
 }
 
-static inline IRAM_ATTR int sw_read_bit(void)
+/* `phase` is sampled once per transfer; taking it as an argument keeps the
+ * global out of the per-bit path. */
+static inline IRAM_ATTR int sw_read_bit(int phase)
 {
-    int bit;
-    if (s_sample_phase == 1) {
-        /* Sample right after the falling edge (worst for ringing, useful to
-         * prove where the target changes data). */
-        clk_low();
-        bit = swdio_read();
-        delay_half();
-        clk_high();
-        delay_half();
-        return bit;
-    }
-    if (s_sample_phase == 2) {
-        /* Sample right after the rising edge (maximum settle time from the
-         * target's falling-edge transition). */
-        clk_low();
-        delay_half();
-        clk_high();
-        bit = swdio_read();
-        delay_half();
-        return bit;
-    }
-    /* CMSIS-DAP: sample at the end of the low phase, before the rising edge. */
     clk_low();
+    if (phase == 0) {
+        delay_half();
+        int bit = (int)((REG_READ(GPIO_IN_REG) >> SWDIO_GPIO) & 1u);
+        clk_high();
+        delay_half();
+        return bit;
+    }
+    if (phase == 1) {
+        int bit = (int)((REG_READ(GPIO_IN_REG) >> SWDIO_GPIO) & 1u);
+        delay_half();
+        clk_high();
+        delay_half();
+        return bit;
+    }
     delay_half();
-    bit = swdio_read();
     clk_high();
+    int bit = (int)((REG_READ(GPIO_IN_REG) >> SWDIO_GPIO) & 1u);
     delay_half();
     return bit;
 }
@@ -529,6 +527,8 @@ static int swd_xfer_locked(uint8_t req, uint32_t *data, bool write)
 
     restart_clock();
 
+    const int phase = s_sample_phase;
+
     /* Packet request */
     io_output();
     for (int i = 0; i < 8; i++) {
@@ -544,7 +544,7 @@ static int swd_xfer_locked(uint8_t req, uint32_t *data, bool write)
     /* Acknowledge */
     uint32_t ack = 0;
     for (int i = 0; i < 3; i++) {
-        ack |= (uint32_t)sw_read_bit() << i;
+        ack |= (uint32_t)sw_read_bit(phase) << i;
     }
     s_last_ack = ack;
 
@@ -571,11 +571,11 @@ static int swd_xfer_locked(uint8_t req, uint32_t *data, bool write)
         uint32_t value = 0;
         uint32_t parity = 0;
         for (int i = 0; i < 32; i++) {
-            uint32_t b = (uint32_t)sw_read_bit();
+            uint32_t b = (uint32_t)sw_read_bit(phase);
             value |= b << i;
             parity += b;
         }
-        uint32_t p = (uint32_t)sw_read_bit();
+        uint32_t p = (uint32_t)sw_read_bit(phase);
         for (int n = 0; n < s_turnaround; n++) {
             sw_clock_cycle();
         }
@@ -641,6 +641,60 @@ int swd_xfer(uint8_t req, uint32_t *data, bool write)
     return rc;
 }
 
+#define BLOCK_WAIT_RETRIES 50u
+#define BLOCK_WAIT_DELAY_US 2u
+
+static uint32_t s_block_waits;
+
+uint32_t swd_bitbang_block_waits(void)
+{
+    return s_block_waits;
+}
+
+void swd_bitbang_reset_block_waits(void)
+{
+    s_block_waits = 0;
+}
+
+int swd_xfer_read_block(uint8_t req, uint32_t *values, size_t count,
+                        size_t *done)
+{
+    if (done != NULL) {
+        *done = 0;
+    }
+    if (!s_pins_ok || values == NULL || count == 0) {
+        return s_pins_ok ? SWD_ACK_OK : SWD_XFER_ERROR;
+    }
+
+    size_t i = 0;
+    int rc = SWD_ACK_OK;
+    /* One critical section for the whole block: the per-word lock/unlock plus
+     * the transfer() wrapper was a large share of the word time at high
+     * clocks. 32 words is ~0.4 ms at 3.9 MHz and ~1.5 ms at 1 MHz. */
+    portENTER_CRITICAL(&s_xfer_mux);
+    for (; i < count; i++) {
+        int ack = SWD_XFER_ERROR;
+        for (uint32_t t = 0; t <= BLOCK_WAIT_RETRIES; t++) {
+            ack = swd_xfer_locked(req, &values[i], false);
+            if (ack != SWD_ACK_WAIT) {
+                break;
+            }
+            s_block_waits++;
+            esp_rom_delay_us(BLOCK_WAIT_DELAY_US);
+        }
+        if (ack != SWD_ACK_OK) {
+            rc = ack;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_xfer_mux);
+
+    if (done != NULL) {
+        *done = i;
+    }
+    return rc;
+}
+
 uint32_t swd_last_ack(void)
 {
     return s_last_ack;
@@ -665,8 +719,9 @@ int swd_bitbang_capture(uint8_t req, char *out, int count)
     }
 
     int n = 0;
+    const int phase = s_sample_phase;
     for (; n < count; n++) {
-        out[n] = sw_read_bit() ? '1' : '0';
+        out[n] = sw_read_bit(phase) ? '1' : '0';
     }
     out[n] = '\0';
 
