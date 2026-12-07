@@ -242,27 +242,24 @@ swd read 0x20000000 4
 swd clock 1000000
 swd bench 0x08000000 1024 1     # F429 2 MB Flash
 swd clock 8000000
-swd bench 0x08000000 1024 3     # 实际 5.90 MHz
+swd bench 0x08000000 1024 3     # 实际 7.49 MHz
 ```
 
 2026-12-08 实测（F429，240 MHz CPU，默认 5 mA 驱动、seq 3、faultphase 0、
-GPIO 直接寄存器写、块读 32 字/临界区）：
+SWCLK/SWDIO 均为 dedicate GPIO 输出通道、块读 32 字/临界区）：
 
 | 设置 | 实测时钟 | 内容 | 结果 |
 |---|---|---|---|
-| 1 MHz | 997 kHz | 1 MB × 1 | 通过，73.5 KB/s，waits 0 / faults 0 |
-| 8 MHz | 5.90 MHz | 1 MB × 1 | 通过，257.0 KB/s，0 faults |
-| 8 MHz | 5.90 MHz | 1 MB × 3 | 通过，256.0 KB/s，0 faults，校验和一致 |
+| 1 MHz | 1.000 MHz | 1 MB × 1 | 通过，74.9 KB/s，waits 0 / faults 0 |
+| 8 MHz | 7.49 MHz | 1 MB × 3 | 通过，323.2 KB/s，0 faults，校验和一致 |
 
 - **读长度不要超过目标 Flash 容量**：超出会访问未映射地址，AP 返回 FAULT。
   F103C8T6 是 64 KB（160 MHz 固件下已验证 64 KB 读），F429 是 2 MB；
-- 设置高于约 6 MHz 时实际时钟不再上升：实际天花板约 5.90 MHz（240 MHz CPU）；
+- 设置高于约 8 MHz 时实际时钟不再上升：实际天花板约 7.49 MHz（240 MHz CPU）；
 - 时钟精度：10 k / 100 k / 500 k / 1 M / 2 M / 4 M / 8 M 设置下实测
-  9995 / 99910 / 498628 / 997008 / 1986097 / 3710575 / 5899705 Hz；
-  低频误差 ≤0.7%，4 MHz 档受延迟环 4 周期整数粒度影响偏低约 7%，8 MHz 档饱和；
-- 单次传输（`swd perf`）：8 MHz 档读约 15.5 µs、写约 12.4 µs；1 MHz 档读约 53.1 µs、
-  写约 50.8 µs。剩余固定开销主要是每比特 3 次 GPIO 寄存器访问的延迟，
-  再往上需要 SPI 硬件时钟。
+  9996 / 99955 / 500000 / 1000000 / 1998001 / 3752345 / 7490636 Hz（≤0.1%，
+  4 MHz 档受延迟环 4 周期整数粒度影响偏低约 6%）；
+- 剩余固定开销主要是每比特一次 GPIO_IN 采样读的总线延迟；再往上需要 SPI 硬件时钟。
 
 ### B4 判读码
 
@@ -295,12 +292,11 @@ GPIO 直接寄存器写、块读 32 字/临界区）：
    目标把请求位采错，DP 进入协议错误态。把 SWDIO/SWCLK 驱动强度降到 **5 mA**
    （`swd drive 0`，现为默认）；反过来设 `drive 3`（40 mA）会 100% 失败，
    `sample 1`（下降沿后立即采样）也会 100% 失败，可作为对照实验；
-7. **GPIO 写路径、时钟与块读（2026-12-08）**：SWCLK/SWDIO/nRESET 全部改为直接写
-   `GPIO_OUT_W1TS/W1TC` 寄存器（内联，无函数调用），每半周期固定开销从 ~335 ns
-   降到 ~100 ns；`mem_read` 改为每 32 字一个块传输（临界区只进一次），去掉逐字
-   包装调用；node CPU 提到 240 MHz 后固定开销按 ~16 周期建模，时钟精度
-   10 kHz~2 MHz 误差 ≤0.7%，实际上限约 5.90 MHz；1 MHz 读约 73 KB/s、
-   5.9 MHz 读约 257 KB/s；
+7. **GPIO 路径、时钟与块读（2026-12-08）**：SWCLK/SWDIO 都路由到 dedicate GPIO
+   输出通道（Xtensa `ee.wr_mask_gpio_out` 指令，无 APB 延迟）；读相位把 SWDIO
+   切到开漏并用输出 1 释放总线，写相位切回推挽；`mem_read` 改为每 32 字一个块
+   传输；node CPU 240 MHz。时钟精度 10 kHz~2 MHz ≤0.1%，实际上限约 7.49 MHz；
+   1 MHz 读约 75 KB/s、7.5 MHz 读约 323 KB/s；
 8. **turnaround 固定 1**：改成 2 以上会直接失败（实测 ack 4/FAULT）；
 9. **失败重连仍保留**：`swd_mem_read/write` 仍会在失败后重新 line reset 并重试
    最多 6 次，作为兜底；正常配置下不应触发。
@@ -350,7 +346,8 @@ NVS 键：
 - 多节点公平调度未实现（ISSUE-001，bridge 侧）；
 - 恢复出厂、参数“暂存→提交”、NVS 写失败上报未实现（P6）；
 - SWD 引擎已在 F103C8T6（64 KB）和 F429（2 MB，1 MB × 3 通过）上验证；
-  node 固定 240 MHz，优化后 1 MHz 读约 73 KB/s、上限约 5.9 MHz（约 257 KB/s）；
+  node 固定 240 MHz，SWCLK/SWDIO 走 dedicate GPIO，1 MHz 读约 75 KB/s、
+  上限约 7.5 MHz（约 323 KB/s）；
 - P5 的 DAP 层仍需把 `DAP_TransferConfigure` 的重试语义接上；
 - 逻辑分析仪时序验证尚未做；
 - connect-under-reset 需要 nRESET 接 GPIO9（当前目标未接），旧板上验证过 3/3。

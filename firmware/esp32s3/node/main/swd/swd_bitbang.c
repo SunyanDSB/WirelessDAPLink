@@ -12,11 +12,14 @@
 #include "freertos/task.h"
 #include "hal/dedic_gpio_cpu_ll.h"
 #include "hal/dedic_gpio_ll.h"
+#include "hal/gpio_ll.h"
 #include "esp_private/periph_ctrl.h"
 #include "sdkconfig.h"
 #include "soc/clk_tree_defs.h"
 #include "soc/dedic_gpio_periph.h"
 #include "soc/gpio_reg.h"
+#include "soc/gpio_sig_map.h"
+#include "soc/gpio_struct.h"
 #include "soc/soc.h"
 
 #define TAG "swd"
@@ -190,27 +193,27 @@ static inline IRAM_ATTR void pin_write(uint32_t gpio, int level)
     }
 }
 
-/* SWCLK is routed to dedicated GPIO output channel 0: one Xtensa instruction
- * (ee.wr_mask_gpio_out) per edge instead of a ~100 ns APB store. */
+/* SWCLK is dedicated output channel 0, SWDIO is dedicated output channel 1.
+ * Both are driven with one Xtensa instruction per write (no APB latency).
+ * SWDIO also needs to be released during the ACK/data-read phases: the pad is
+ * switched to open-drain (driving 1 releases it, the target's pull-up holds
+ * the line high), and back to push-pull for the host-driven phases. */
 static inline IRAM_ATTR void clk_high(void)
 {
-    dedic_gpio_cpu_ll_write_mask(1u, 1u);
+    dedic_gpio_cpu_ll_write_mask(0x1u, 0x1u);
 }
 
 static inline IRAM_ATTR void clk_low(void)
 {
-    dedic_gpio_cpu_ll_write_mask(1u, 0u);
+    dedic_gpio_cpu_ll_write_mask(0x1u, 0x0u);
 }
 
 static inline IRAM_ATTR void swdio_write(int level)
 {
-    pin_write(SWDIO_GPIO, level);
+    dedic_gpio_cpu_ll_write_mask(0x2u, (uint32_t)(level & 1) << 1);
 }
 
-/* SWDIO output stays a plain GPIO (direction must switch for the ACK/data
- * phases). Sampling uses the GPIO_IN register: on this chip the dedicated
- * GPIO input instruction (ee.get_gpio_in) measured slower than the register
- * read, so the dedicated input channel is not used. */
+/* Sampling uses the GPIO_IN register: ee.get_gpio_in measured slower. */
 static inline IRAM_ATTR int swdio_read(void)
 {
     return (int)((REG_READ(GPIO_IN_REG) >> SWDIO_GPIO) & 1u);
@@ -222,17 +225,21 @@ static inline IRAM_ATTR void nrst_write(int level)
 }
 
 /* Direct register access: gpio_set_direction() costs ~1.7 us per call on this
- * pin (RTC IO path), which is longer than a bit period at 1 MHz and leaves
- * the line driven into the target's turnaround. Input stays enabled from
- * gpio_config(), only the output driver is toggled here. */
-static inline void io_output(void)
+ * pin (RTC IO path), which is longer than a bit period at 1 MHz. The input
+ * path stays enabled from gpio_config(). */
+/* The SWDIO pad is always routed to dedicated output channel 1. "Input" is
+ * implemented as open-drain with a 1 driven: the pad releases and the
+ * target's pull-up holds the line high, so the target can drive the
+ * ACK/data phases. "Output" switches the pad back to push-pull. */
+static inline IRAM_ATTR void io_output(void)
 {
-    REG_WRITE(GPIO_ENABLE_W1TS_REG, 1u << SWDIO_GPIO);
+    gpio_ll_od_disable(&GPIO, SWDIO_GPIO);
 }
 
-static inline void io_input(void)
+static inline IRAM_ATTR void io_input(void)
 {
-    REG_WRITE(GPIO_ENABLE_W1TC_REG, 1u << SWDIO_GPIO);
+    swdio_write(1);
+    gpio_ll_od_enable(&GPIO, SWDIO_GPIO);
 }
 
 /* Busy-wait for one half period with a tight in-RAM loop, matching the
@@ -273,14 +280,11 @@ static inline IRAM_ATTR void sw_clock_cycle(void)
 
 static inline IRAM_ATTR void sw_write_bit(int bit)
 {
-    if (bit) {
-        REG_WRITE(GPIO_OUT_W1TS_REG, 1u << SWDIO_GPIO);
-    } else {
-        REG_WRITE(GPIO_OUT_W1TC_REG, 1u << SWDIO_GPIO);
-    }
-    clk_low();
+    /* SWDIO=bit and SWCLK=low in one instruction, then SWCLK=high. Both are
+     * CPU instructions, so the data is ordered before the clock edge. */
+    dedic_gpio_cpu_ll_write_mask(0x3u, (uint32_t)(bit & 1) << 1);
     delay_half();
-    clk_high();
+    dedic_gpio_cpu_ll_write_mask(0x1u, 0x1u);
     delay_half();
 }
 
@@ -352,7 +356,7 @@ void swd_bitbang_set_clock(uint32_t hz)
      * build run ~7% fast. With a constant the clock stays within a few
      * percent from 10 kHz up to the saturation point (~5.9 MHz at
      * 240 MHz). */
-    const uint32_t overhead = 16u;
+    const uint32_t overhead = 12u;
     if (half > overhead + 4u) {
         s_half_iters = (half - overhead + 2u) / 4u;
     } else {
@@ -382,9 +386,13 @@ static void dedic_pins_setup(void)
         s_dedic_clk_on = true;
     }
     const int core = esp_cpu_get_core_id();
-    const int out_sig =
+    const int out_sig_clk =
         dedic_gpio_periph_signals.cores[core].out_sig_per_channel[0];
-    esp_rom_gpio_connect_out_signal(SWCLK_GPIO, out_sig, false, false);
+    const int out_sig_io =
+        dedic_gpio_periph_signals.cores[core].out_sig_per_channel[1];
+    esp_rom_gpio_connect_out_signal(SWCLK_GPIO, out_sig_clk, false, false);
+    esp_rom_gpio_connect_out_signal(SWDIO_GPIO, out_sig_io, false, false);
+    gpio_input_enable(SWDIO_GPIO);
 }
 
 void swd_bitbang_init(void)
@@ -422,7 +430,8 @@ void swd_bitbang_init(void)
     }
 
     dedic_pins_setup();
-    clk_high(); /* clock idles high */
+    clk_high();  /* clock idles high */
+    io_input();  /* SWDIO released (open-drain), target pull-up holds it high */
     if (!s_nrst_float) {
         nrst_write((int)s_nrst);
     }
@@ -791,17 +800,19 @@ uint32_t swd_bitbang_output_enable(void)
 {
     swd_bitbang_init();
     io_input();
-    return (REG_READ(GPIO_ENABLE_REG) >> SWDIO_GPIO) & 1u;
+    /* 1 = pad driving (push-pull), 0 = released (open-drain). */
+    return GPIO.pin[SWDIO_GPIO].pad_driver ? 0u : 1u;
 }
 
 uint32_t swd_bitbang_output_enable_set(void)
 {
     swd_bitbang_init();
     io_output();
-    uint32_t en = (REG_READ(GPIO_ENABLE_REG) >> SWDIO_GPIO) & 1u;
+    uint32_t en = GPIO.pin[SWDIO_GPIO].pad_driver ? 0u : 1u;
     io_input();
     return en;
 }
+
 
 int swd_bitbang_tx_check(uint8_t req, char *out, int count)
 {
@@ -869,11 +880,12 @@ void swd_bitbang_drive_test(uint32_t *low_level, uint32_t *high_level)
 {
     swd_bitbang_init();
 
-    gpio_set_direction(SWDIO_GPIO, GPIO_MODE_INPUT_OUTPUT);
-    gpio_set_level(SWDIO_GPIO, 0);
+    /* Drive through the dedicated output channel (the pad is routed there). */
+    io_output();
+    swdio_write(0);
     esp_rom_delay_us(100);
     uint32_t low = (uint32_t)gpio_get_level(SWDIO_GPIO);
-    gpio_set_level(SWDIO_GPIO, 1);
+    swdio_write(1);
     esp_rom_delay_us(100);
     uint32_t high = (uint32_t)gpio_get_level(SWDIO_GPIO);
     io_input();

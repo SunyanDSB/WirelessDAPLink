@@ -482,11 +482,26 @@ node CPU 从 160 MHz 提到 240 MHz（写入 `sdkconfig.defaults` 固定；保�
 | 写 + 回读 / 复位 → 读 | 通过 |
 | ESP-NOW | `state paired, bridge online, drops 0, tx_fail 0` |
 
+**2026-12-08（方案 B：SWCLK/SWDIO 均用 dedicate GPIO）**
+
+SWCLK 与 SWDIO 都路由到 dedicate GPIO 输出通道（Xtensa `ee.wr_mask_gpio_out`
+指令，无 APB 延迟）；读相位把 SWDIO 切到开漏、输出 1 释放总线，写相位切回推挽。
+延迟模型按约 12 个 CPU 周期固定开销标定。
+
+| 检查 | 结果 |
+|---|---|
+| 时钟精度 | 10 k / 100 k / 500 k / 1 M / 2 M 实测 9996 / 99955 / 500000 / 1000000 / 1998001 Hz（≤0.1%）；4 MHz 档 3.75 MHz（整数粒度）；上限 7.49 MHz |
+| 1 MHz 1 MB | 74.9 KB/s，0 faults |
+| 7.49 MHz 1 MB × 3 | 323.2 KB/s，0 faults，校验和一致 |
+| IDCODE | 10/10 |
+| 写 + 回读 / 复位 → 读 | 通过 |
+| ESP-NOW | `state paired, bridge online, drops 0, tx_fail 0` |
+
 结论：
 
 - P3.5 的 D2 判据（1 MHz 下连续读 1 MB 无错）已在 F429 上满足（1 MB × 3 通过）；
-  两块目标板（F103C8T6 / F429）均验证通过。node 固定 240 MHz 后实际频率上限
-  约 5.90 MHz，1 MHz 读约 73 KB/s、5.9 MHz 读约 256 KB/s。
+  两块目标板（F103C8T6 / F429）均验证通过。方案 B（dedicate GPIO）后实际频率上限
+  约 7.49 MHz，1 MHz 读约 75 KB/s、7.49 MHz 读约 323 KB/s。
 - 高频失联与 FAULT 锁死的根因都已定位（驱动强度、连接序列、FAULT 数据相位），
   代码里仍保留失败后 line reset + 重试的兜底。
 - 未做：逻辑分析仪波形验证；connect-under-reset 需要 nRESET 接 GPIO9，
