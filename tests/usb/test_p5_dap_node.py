@@ -84,6 +84,24 @@ class NodeConsole:
                 return True
         raise TimeoutError("pattern %r not seen after %r" % (pattern, command))
 
+    def read_words(self, addr, count, timeout=8.0):
+        """Read memory through the console's own engine and return words."""
+        self.ser.write(("swd read 0x%08X %d\n" % (addr, count * 4)).encode())
+        deadline = time.time() + timeout
+        self.buf = b""
+        while time.time() < deadline:
+            self.buf += self.ser.read(256)
+            if b"swd>" in self.buf:
+                break
+        words = []
+        for match in re.finditer(
+                rb"([0-9a-f]{8}):((?: [0-9a-f]{2}){16})", self.buf):
+            values = [int(b, 16) for b in match.group(2).split()]
+            for i in range(0, 16, 4):
+                words.append(int.from_bytes(bytes(values[i:i + 4]), "little"))
+        self.buf = b""
+        return words
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -131,6 +149,11 @@ def main():
         rsp = console.run("swd dap 02 01")
         check("connect SWD", rsp == bytes([0x02, 0x01]), hex_bytes(rsp))
 
+        # The host powers up the debug domain (pyOCD does the same).
+        rsp = console.run("swd dap 05 00 01 00 00 00 00 50")
+        check("dp power-up", rsp[:3] == bytes([0x05, 0x01, 0x01]),
+              hex_bytes(rsp))
+
         # DP IDCODE: request 0x02 (RnW, A=0).
         rsp = console.run("swd dap 05 00 01 02")
         ok = len(rsp) == 7 and rsp[0] == 0x05 and rsp[1] == 1 and rsp[2] == 0x01
@@ -150,23 +173,26 @@ def main():
         check("ap write TAR", rsp == bytes([0x05, 0x01, 0x01]),
               hex_bytes(rsp))
 
-        rsp = console.run("swd dap 06 00 04 00 03")
+        rsp = console.run("swd dap 06 00 04 00 0f")
         ok = (len(rsp) == 20 and rsp[0] == 0x06 and rsp[3] == 0x01 and
               rsp[1:3] == bytes([0x04, 0x00]))
-        sp = int.from_bytes(rsp[4:8], "little") if ok else 0
-        entry = int.from_bytes(rsp[8:12], "little") if ok else 0
-        check("block read vectors",
-              ok and 0x20000000 <= sp < 0x20080000 and (sp & 3) == 0
-              and (entry & 0xFF000000) in (0x08000000, 0x00000000),
-              "sp 0x%08X entry 0x%08X" % (sp, entry))
+        # Compare against the engine's own read: the flash content depends on
+        # whatever image was last flashed, so no fixed vector table is assumed.
+        expected = console.read_words(args.flash_base, 4)
+        got = [int.from_bytes(rsp[4 + i * 4:8 + i * 4], "little")
+               for i in range(4)] if ok else []
+        check("block read flash", ok and len(expected) == 4 and got == expected,
+              "got %s" % " ".join("0x%08X" % v for v in got))
 
         # Two consecutive 4-word blocks must continue where the previous one
         # stopped (the AP read pipeline carries one word across calls).
         console.run("swd dap " + hex_bytes(tar))
-        whole = console.run("swd dap 06 00 08 00 03")
+        whole = console.run("swd dap 06 00 08 00 0f")
         console.run("swd dap " + hex_bytes(tar))
-        first = console.run("swd dap 06 00 04 00 03")
-        second = console.run("swd dap 06 00 04 00 03")
+        first = console.run("swd dap 06 00 04 00 0f")
+        tar_next = bytes([0x05, 0x00, 0x01, 0x05]) +             (args.flash_base + 16).to_bytes(4, "little")
+        console.run("swd dap " + hex_bytes(tar_next))
+        second = console.run("swd dap 06 00 04 00 0f")
         ok = (len(whole) == 36 and len(first) == 20 and len(second) == 20 and
               whole[3] == 0x01 and first[3] == 0x01 and second[3] == 0x01 and
               whole[4:] == first[4:] + second[4:])
@@ -178,14 +204,14 @@ def main():
             args.sram_base.to_bytes(4, "little")
         console.run("swd dap " + hex_bytes(tar))
         value = 0xA5A5A5A5
-        write = bytes([0x06, 0x00, 0x01, 0x00, 0x01]) + \
+        write = bytes([0x06, 0x00, 0x01, 0x00, 0x0D]) + \
             value.to_bytes(4, "little")
         rsp = console.run("swd dap " + hex_bytes(write))
         check("block write SRAM", rsp == bytes([0x06, 0x01, 0x00, 0x01]),
               hex_bytes(rsp))
 
         console.run("swd dap " + hex_bytes(tar))
-        rsp = console.run("swd dap 06 00 01 00 03")
+        rsp = console.run("swd dap 06 00 01 00 0f")
         ok = len(rsp) == 8 and rsp[0] == 0x06 and rsp[3] == 0x01
         got = int.from_bytes(rsp[4:8], "little") if ok else 0
         check("block read SRAM", ok and got == value, "0x%08X" % got)
@@ -193,12 +219,12 @@ def main():
         # Multi-word block write/read.
         words = [0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00]
         console.run("swd dap " + hex_bytes(tar))
-        wr = bytes([0x06, 0x00, 0x04, 0x00, 0x01]) + \
+        wr = bytes([0x06, 0x00, 0x04, 0x00, 0x0D]) + \
             b"".join(v.to_bytes(4, "little") for v in words)
         rsp = console.run("swd dap " + hex_bytes(wr))
         ok_w = rsp == bytes([0x06, 0x04, 0x00, 0x01])
         console.run("swd dap " + hex_bytes(tar))
-        rsp = console.run("swd dap 06 00 04 00 03")
+        rsp = console.run("swd dap 06 00 04 00 0f")
         expect = b"".join(v.to_bytes(4, "little") for v in words)
         ok_r = len(rsp) == 20 and rsp[4:] == expect
         check("block write/read 4 words", ok_w and ok_r,
@@ -211,14 +237,15 @@ def main():
         tar_plus = bytes([0x05, 0x00, 0x01, 0x05]) + \
             (args.flash_base + 60).to_bytes(4, "little")
         console.run("swd dap " + hex_bytes(tar_flash))
-        rsp15 = console.run("swd dap 06 00 14 00 03")
-        rsp5 = console.run("swd dap 06 00 05 00 03")
+        rsp15 = console.run("swd dap 06 00 14 00 0f")
+        console.run("swd dap " + hex_bytes(tar_plus))
+        rsp5 = console.run("swd dap 06 00 05 00 0f")
         ok = (len(rsp15) == 64 and rsp15[1:3] == bytes([15, 0]) and
               len(rsp5) == 24 and rsp5[1:3] == bytes([5, 0]))
         console.run("swd dap " + hex_bytes(tar_flash))
-        ref15 = console.run("swd dap 06 00 0f 00 03")
+        ref15 = console.run("swd dap 06 00 0f 00 0f")
         console.run("swd dap " + hex_bytes(tar_plus))
-        ref5 = console.run("swd dap 06 00 05 00 03")
+        ref5 = console.run("swd dap 06 00 05 00 0f")
         check("block 20 words capped",
               ok and rsp15[4:] == ref15[4:] and rsp5[4:] == ref5[4:],
               "%d+%d bytes, %d+%d bytes" %

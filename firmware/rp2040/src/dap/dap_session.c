@@ -19,6 +19,7 @@
 #define XFER_RETRIES 3u
 
 static uint8_t s_state; /* WL_CFG_DAP_* */
+static bool s_auto;     /* session started by the DAP endpoint itself */
 static uint8_t s_channel;
 static uint8_t s_node;
 static uint8_t s_session;
@@ -99,6 +100,7 @@ static bool send_data(uint8_t subseq, const uint8_t *pkt, uint16_t len) {
 
 static void session_end(uint8_t reason) {
     s_state = WL_CFG_DAP_IDLE;
+    s_auto = false;
     s_tx_busy = false;
     s_q_valid = false;
     notify(s_state, reason);
@@ -128,6 +130,13 @@ bool dap_session_blocks_serial(void) {
 
 uint8_t dap_session_select(uint8_t channel) {
     if (s_state != WL_CFG_DAP_IDLE) {
+        /* A session started by the DAP endpoint itself (pyOCD opens the
+         * WinUSB interface without DAP_SELECT) is handed over to the config
+         * port when it selects the same channel. */
+        if (s_auto && channel == s_channel && s_state != WL_CFG_DAP_STOPPING) {
+            s_auto = false;
+            return WL_CFG_ACK_OK;
+        }
         return WL_CFG_ACK_NOT_ALLOWED;
     }
     if (!wmp_link_is_up()) {
@@ -188,6 +197,7 @@ void dap_session_on_usb_packet(const uint8_t *data, uint16_t len) {
         if (ch == 0 || dap_session_select(ch) != WL_CFG_ACK_OK) {
             return;
         }
+        s_auto = true;
         WL_LOGI("dap", "auto-select ch%u", (unsigned)ch);
     }
 

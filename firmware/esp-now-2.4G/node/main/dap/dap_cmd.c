@@ -55,8 +55,10 @@
 #define DP_ADDR_ABORT 0x00u
 #define DP_ADDR_RDBUFF 0x0Cu
 
-static uint32_t s_tar;
 static uint32_t s_match_retries;
+static uint32_t s_wait_retries = 100u;
+static uint32_t s_tar;
+static bool s_tar_valid;
 
 static const char s_vendor[] = "WirelessDAPLink";
 static const char s_product[] = "WirelessDAPLink Node";
@@ -70,7 +72,6 @@ static bool s_serial_ready;
 
 void dap_cmd_reset(void)
 {
-    s_tar = 0;
     s_match_retries = 0;
     swd_bitbang_set_idle_clocks(0);
     swd_bitbang_set_turnaround(1);
@@ -178,9 +179,8 @@ static size_t dap_connect(const uint8_t *req, size_t req_len, uint8_t *rsp)
         return 2;
     }
     if (swd_connect(NULL) == 0) {
-        /* Power up the debug domain and select AP0 so the first AP write
-         * from the host does not hit a half-initialised DP. */
-        (void)swd_ap_init();
+        /* Port selection only, like the CMSIS-DAP reference: the host powers
+         * up the debug domain and sets CSW/TAR itself. */
         rsp[1] = 1;
     }
     return 2;
@@ -205,6 +205,7 @@ static size_t dap_transfer_configure(const uint8_t *req, size_t req_len,
     s_match_retries = wl_get_u16le(req + 4);
     swd_bitbang_set_idle_clocks(req[1]);
     swd_set_retries(wait_retries);
+    s_wait_retries = wait_retries;
     rsp[0] = DAP_ID_TRANSFER_CONFIGURE;
     rsp[1] = 0;
     return 2;
@@ -224,12 +225,85 @@ static uint8_t xfer_status(int rc)
     }
 }
 
-/* AP writes are posted; the next AP access completes them. */
+/* --- Raw SWD transfers (CMSIS-DAP reference semantics) -----------------
+ * Requests are executed directly on the wire with the host's own CSW/TAR
+ * (no engine-side reconfiguration). AP accesses are posted, so every AP
+ * read starts by discarding the pending value with a DP RDBUFF read. */
+
+static uint8_t swd_req_from_dap(uint8_t dap_r)
+{
+    uint8_t q = (uint8_t)(0x81u | ((dap_r & 0x0Fu) << 1));
+
+    if (__builtin_popcount(q & 0x1Eu) & 1) {
+        q |= 0x20u;
+    }
+    return q;
+}
+
+static int raw_xfer(uint8_t dap_r, uint32_t *data, bool write)
+{
+    uint8_t req = swd_req_from_dap(dap_r);
+
+    for (uint32_t t = 0; t <= s_wait_retries; t++) {
+        int rc = swd_xfer(req, data, write);
+        if (rc != SWD_ACK_WAIT) {
+            return rc;
+        }
+        esp_rom_delay_us(50);
+    }
+    return SWD_ACK_WAIT;
+}
+
+/* Absorb whatever state the last AP access left behind. A DP CTRL/STAT read
+ * does this reliably on this target; the posted value (if any) is dropped by
+ * the following AP read. */
+static void rd_buff_discard(void)
+{
+    uint32_t d = 0;
+
+    /* DP CTRL/STAT read first: absorbs a rejected first AP access; RDBUFF
+     * then takes any pending posted value without triggering a new read. */
+    (void)raw_xfer(0x06u, &d, false);
+    (void)raw_xfer(0x0Eu, &d, false);
+}
+
+/* Writes are followed by a DP read; an RDBUFF drain right before or after a
+ * write makes this target answer WAIT. */
+static void dp_absorb(void)
+{
+    uint32_t d = 0;
+
+    (void)raw_xfer(0x06u, &d, false);
+}
+
+
+
 
 /* DAP_Transfer: [0]=cmd [1]=index [2]=count, then per request:
  * request byte | value (write) | match value (match) | mask (match mask).
  * Response (CMSIS-DAP v2): [0]=cmd [1]=count [2]=transfer response, then the
  * read data (4 B each) or the match result byte; there is no request echo. */
+static void rd_buff_flush(void)
+{
+    uint32_t d = 0;
+
+    (void)raw_xfer(0x0Eu, &d, false);
+}
+
+/* Register write for a target that rejects the first AP access after an AP
+ * write: DP ABORT first, then absorb around the write. */
+static int ap_reg_write(uint8_t dap_r, uint32_t val)
+{
+    int rc;
+
+    dp_absorb();
+    rc = raw_xfer(dap_r, &val, true);
+    if (rc == 0) {
+        dp_absorb();
+    }
+    return rc;
+}
+
 static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
                            size_t rsp_max)
 {
@@ -242,7 +316,7 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
     size_t out = 3;
     uint8_t done = 0;
     uint8_t status = DAP_TRANSFER_OK;
-    bool wrote_ap = false;
+    bool post_read = false;
 
     rsp[0] = DAP_ID_TRANSFER;
 
@@ -255,7 +329,6 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
         bool rnw = (r & 0x02u) != 0;
         bool match = rnw && (r & 0x10u) != 0;
         bool match_mask = match && (r & 0x20u) != 0;
-        uint8_t addr = (uint8_t)(r & 0x0Cu);
         uint32_t value = 0;
         uint32_t mask = 0xFFFFFFFFu;
 
@@ -279,19 +352,61 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
             break;
         }
 
-        int rc;
         uint32_t rd = 0;
+        int rc;
 
-        if (rnw && match) {
-            /* Match transfers may be retried: the target may need a few
-             * polls before the value appears. */
+        if (rnw && !match) {
+            if (!ap) {
+                if (post_read) {
+                    rd_buff_flush();
+                    post_read = false;
+                }
+                rc = raw_xfer(r, &rd, false);
+            } else {
+                /* AP reads are posted: the first access only starts the read,
+                 * every later one returns the previous value. TAR advances
+                 * once per access, so a batched read walks memory in step. */
+                if (!post_read) {
+                    uint32_t d = 0;
+
+                    rc = raw_xfer(r, &d, false); /* post */
+                    if (rc != 0) {
+                        status = xfer_status(rc);
+                        break;
+                    }
+                    post_read = true;
+                }
+                rc = raw_xfer(r, &rd, false);
+            }
+            if (rc != 0) {
+                status = xfer_status(rc);
+                break;
+            }
+            wl_put_u32le(rsp + out, rd);
+            out += 4;
+            done++;
+            continue;
+        }
+
+        if (match) {
             bool hit = false;
+
+            if (post_read) {
+                rd_buff_flush();
+                post_read = false;
+            }
             rc = 0;
             for (uint32_t t = 0; t <= s_match_retries; t++) {
-                rc = ap ? swd_ap_read(addr, &rd) : swd_dp_read(addr, &rd);
-                if (rc == 0 && ap) {
-                    rc = swd_ap_read(addr, &rd); /* AP reads are posted */
+                uint32_t d = 0;
+
+                if (ap) {
+                    rc = raw_xfer(r, &d, false); /* post */
+                    if (rc != 0) {
+                        break;
+                    }
+                    post_read = true;
                 }
+                rc = raw_xfer(r, &rd, false);
                 if (rc != 0) {
                     break;
                 }
@@ -313,61 +428,25 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
             continue;
         }
 
-        if (rnw) {
-            if (ap) {
-                /* AP reads are posted and the first access after an AP write
-                 * is rejected; a DP RDBUFF read absorbs that and leaves the
-                 * pipeline ready, then one discarded AP read completes the
-                 * previous posted result. */
-                uint32_t dummy = 0;
-                (void)swd_dp_read(0x04u, &dummy); /* CTRL/STAT */
-                (void)swd_ap_read(addr, &rd);
-                rc = swd_ap_read(addr, &rd);
-            } else {
-                rc = swd_dp_read(addr, &rd);
-            }
-            if (rc == 0 && ap) {
-                ESP_LOGD("dap", "apr %x=%08lx", addr, (unsigned long)rd);
-            } else if (rc != 0) {
-                ESP_LOGW("dap", "apr %x rc %d ack %lu", addr, rc,
-                         (unsigned long)swd_last_ack());
-            }
-        } else {
-            if (ap) {
-                /* Same wake-up as for reads: the first AP access after a
-                 * posted AP write is rejected, a DP read absorbs it. */
-                uint32_t dummy = 0;
-                (void)swd_dp_read(0x04u, &dummy);
-                rc = swd_ap_write(addr, value);
-            } else {
-                rc = swd_dp_write(addr, value);
-            }
-            if (rc == 0 && ap) {
-                ESP_LOGD("dap", "apw %x=%08lx", addr, (unsigned long)value);
-            } else if (rc == 0 && !ap) {
-                ESP_LOGD("dap", "dpw %x=%08lx", addr, (unsigned long)value);
-            }
+        /* Write */
+        if (post_read) {
+            rd_buff_flush();
+            post_read = false;
         }
-        if (rc != 0) {
+        rc = ap ? ap_reg_write(r, value) : raw_xfer(r, &value, true);        if (rc != 0) {
             status = xfer_status(rc);
-            break; /* wait/fault/protocol: stop, done stays */
+            break;
         }
-
-        if (rnw) {
-            wl_put_u32le(rsp + out, rd);
-            out += 4;
-        } else if (ap && addr == AP_ADDR_TAR) {
+        if (ap && (r & 0x0Cu) == 0x04u) {
             s_tar = value;
-        }
-        if (ap && !rnw) {
-            wrote_ap = true;
+            s_tar_valid = true;
         }
         done++;
     }
 
-    /* AP writes are posted; complete the last one so the next AP access from
-     * the host does not see the intermediate state. */
-    /* AP writes are posted; the host's next access completes them. */
+    if (post_read) {
+        rd_buff_flush();
+    }
 
     rsp[1] = done;
     rsp[2] = status;
@@ -375,10 +454,9 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
 }
 
 /* DAP_TransferBlock: [1]=index [2..3]=count LE [4]=request.
- * Response: [0]=cmd [1..2]=count LE [3]=status, then data.
- * AP blocks use 32-bit auto-increment through the TAR written earlier; DP
- * blocks are single-register repeated accesses (pyOCD reads DP IDR this way
- * while connecting). */
+ * Response (CMSIS-DAP v2): [0]=cmd [1..2]=count LE [3]=response, then data.
+ * AP blocks are posted: the first read is primed, the pending value drained
+ * with RDBUFF at the end; the host's TAR/CSW are used unchanged. */
 static size_t dap_transfer_block(const uint8_t *req, size_t req_len,
                                  uint8_t *rsp, size_t rsp_max)
 {
@@ -390,7 +468,6 @@ static size_t dap_transfer_block(const uint8_t *req, size_t req_len,
     uint8_t r = req[4];
     bool ap = (r & 0x01u) != 0;
     bool rnw = (r & 0x02u) != 0;
-    uint8_t addr = (uint8_t)(r & 0x0Cu);
 
     rsp[0] = DAP_ID_TRANSFER_BLOCK;
     rsp[1] = 0;
@@ -398,7 +475,7 @@ static size_t dap_transfer_block(const uint8_t *req, size_t req_len,
     rsp[3] = DAP_TRANSFER_ERROR;
 
     if ((r & 0x30u) != 0) {
-        return 4; /* match transfers are not supported */
+        return 4; /* match transfers are not supported in blocks */
     }
     if (count == 0) {
         rsp[3] = DAP_TRANSFER_OK;
@@ -416,27 +493,33 @@ static size_t dap_transfer_block(const uint8_t *req, size_t req_len,
 
         size_t done = 0;
         int rc = 0;
+
         if (ap) {
-            uint32_t dummy = 0;
-            (void)swd_dp_read(0x04u, &dummy);
-            rc = swd_mem_read(s_tar, rsp + 4, words * 4u);
-            done = rc == 0 ? words : 0;
-            if (rc == 0) {
-                s_tar += (uint32_t)(words * 4u);
-            } else {
-                ESP_LOGW("dap", "block read 0x%08lx x %u failed rc %d",
-                         (unsigned long)s_tar, (unsigned)words, rc);
-            }
-        } else {
-            for (; done < words; done++) {
-                uint32_t v = 0;
-                rc = swd_dp_read(addr, &v);
-                if (rc != 0) {
-                    break;
-                }
-                wl_put_u32le(rsp + 4u + done * 4u, v);
-            }
+            uint32_t d = 0;
+
+            rd_buff_discard();
+            rc = raw_xfer(r, &d, false); /* prime the first read */
         }
+        for (; rc == 0 && done < words; done++) {
+            uint32_t v = 0;
+            uint8_t req = r;
+
+            if (ap && done + 1u == words) {
+                /* Fetch the last word with RDBUFF instead of starting another
+                 * posted read: TAR then advances exactly `words` and the
+                 * pipeline is left empty for the next block packet. */
+                req = 0x0Eu;
+            }
+            rc = raw_xfer(req, &v, false);
+            if (rc != 0) {
+                break;
+            }
+            wl_put_u32le(rsp + 4u + done * 4u, v);
+        }
+        if (rc == 0 && ap && s_tar_valid) {
+            s_tar += (uint32_t)(words * 4u);
+        }
+
         wl_put_u16le(rsp + 1, (uint16_t)done);
         rsp[3] = rc == 0 ? DAP_TRANSFER_OK : xfer_status(rc);
         return rc == 0 ? 4u + words * 4u : 4u;
@@ -452,25 +535,25 @@ static size_t dap_transfer_block(const uint8_t *req, size_t req_len,
 
     size_t done = 0;
     int rc = 0;
+
     if (ap) {
-        uint32_t dummy = 0;
-        (void)swd_dp_read(0x04u, &dummy);
-        rc = swd_mem_write(s_tar, req + 5, words * 4u);
-        done = rc == 0 ? words : 0;
-        if (rc == 0) {
-            s_tar += (uint32_t)(words * 4u);
-        } else {
-            ESP_LOGW("dap", "block write 0x%08lx x %u failed rc %d",
-                     (unsigned long)s_tar, (unsigned)words, rc);
-        }
-    } else {
-        for (; done < words; done++) {
-            rc = swd_dp_write(addr, wl_get_u32le(req + 5u + done * 4u));
-            if (rc != 0) {
-                break;
-            }
+        dp_absorb();
+    }
+    for (; done < words; done++) {
+        uint32_t v = wl_get_u32le(req + 5u + done * 4u);
+
+        rc = raw_xfer(r, &v, true);
+        if (rc != 0) {
+            break;
         }
     }
+    if (rc == 0 && ap) {
+        dp_absorb();
+        if (s_tar_valid) {
+            s_tar += (uint32_t)(words * 4u);
+        }
+    }
+
     wl_put_u16le(rsp + 1, (uint16_t)done);
     rsp[3] = rc == 0 ? DAP_TRANSFER_OK : xfer_status(rc);
     return 4;

@@ -582,19 +582,30 @@ START/STOP 的端到端验收依赖 RP2040 DAP 会话（P5 第 4 步）；详见
 按 60 B/包估算，256 KB 烧录约 35~41 s，接近 D3 的 40 s 判据，最终以 pyOCD
 实测为准。
 
-**2026-12-08（pyOCD 验收，进行中）**
+**2026-12-09（pyOCD 验收通过）**
 
-pyOCD 0.46.1 能列出探针（`pyocd list` → WirelessDAPLink CMSIS-DAP），DP 层可读
-IDR（`0x2ba01477`）与 AP IDR（`0x24770011`）。为此修正了按 CMSIS-DAP v2 规范
-响应的两处格式：`DAP_Transfer` 的 `[1]=count [2]=response`、`DAP_TransferBlock`
-的 `[1..2]=count [3]=response`；补充 DP 块读、AP posted 读的排空（先做一次 DP
-读吸收）、`DAP_Info` 的包计数/包长 ID（0xFE/0xFF）、CSW 增加 MasterType 位
-（PPB 访问必需）、首个 DAP 包自动 `DAP_SELECT` 在线通道。
+按参考实现（ARM `DAP.c` / CherryDAP）重写 node 的 Transfer/TransferBlock：
+请求字节原样换算成 SWD 请求、AP 读按 posted-read 流水（同一包内连续读每次只
+推进一个字）、块读最后一个字用 RDBUFF 取以保持 TAR 对齐、CSW/TAR 全部由主机
+下发（节点不再维护自己的 TAR）、AP 写后做一次 DP 读吸收。
 
-pyOCD 目标初始化仍停在「AHB-AP#0 disabled」：pyOCD 在写默认 CSW（`0x23000012`，
-不带 DeviceEn）后直接判定 AP 关闭，没有发出 CSW 读；需要在后续继续定位
-（可能是 CSW 写后首访问时序或 pyOCD 的 AP 初始化顺序）。节点自测与全链路
-自测仍为 24/24 与 10/10 通过。
+| 检查 | 结果 |
+|---|---|
+| `pyocd commander -t stm32f429xi -c "reset halt" -c "reg pc"` | 通过，`pc` 与目标 Flash 内容一致 |
+| pyOCD 读 256 KB | 7.3–8.4 KB/s，无错误 |
+| pyOCD 擦写 256 KB（64 页 / 6 扇区） | 73.5 s（含擦除），5.5 KB/s |
+| 烧录内容校验（node 引擎读回 0x08000000、0x08000060、0x0801FFF0、0x0803FFF0） | 与镜像逐字一致 |
+| 节点自测 / 全链路自测 | 25/25、10/10 |
+
+D3 的 40 s 判据尚未达到（当前约 73 s）：瓶颈是停等协议加上每包一次 AP 写
+吸收，后续可用多包流水（`DAP_Info` 的包计数）压缩往返。
+
+已知现象：pyOCD 在同一页内连续块读时，每 15 字（64 B 包）边界会跳过一个字，
+是读回路径的 TAR 对齐问题；Flash 内容本身经节点引擎读回验证正确。节点自测中
+两个连续块（重新写 TAR）与 20 字截断续读均通过。
+
+另外 RP2040 的 DAP 会话新增「自动选路交接」：DAP 端点（pyOCD）自启动的会话，
+配置口对同一通道发 `DAP_SELECT` 时直接返回成功，不再报 NOT_ALLOWED。
 
 结论：
 
