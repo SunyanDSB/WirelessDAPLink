@@ -45,6 +45,18 @@ static uint32_t now_ms(void) {
     return to_ms_since_boot(get_absolute_time());
 }
 
+/* pyOCD talks to the DAP endpoint without a config-port DAP_SELECT: start a
+ * session on the first online channel when the first DAP packet arrives. */
+static uint8_t first_online_channel(void) {
+    for (uint8_t ch = WL_CHANNEL_MIN; ch <= WL_CHANNEL_MAX; ch++) {
+        wl_ch_status_t st;
+        if (wmp_link_ch_status(ch, &st) && st.state == WL_CFG_CH_ONLINE) {
+            return ch;
+        }
+    }
+    return 0;
+}
+
 static void notify(uint8_t state, uint8_t reason) {
     cfg_port_notify_dap(state, s_channel, reason);
 }
@@ -164,11 +176,33 @@ uint8_t dap_session_release(void) {
 }
 
 void dap_session_on_usb_packet(const uint8_t *data, uint16_t len) {
-    if (s_state != WL_CFG_DAP_ACTIVE || data == NULL || len == 0) {
+    if (data == NULL || len == 0) {
         return;
     }
     if (len > WL_DAP_PACKET_MAX) {
         len = WL_DAP_PACKET_MAX;
+    }
+
+    if (s_state == WL_CFG_DAP_IDLE) {
+        uint8_t ch = first_online_channel();
+        if (ch == 0 || dap_session_select(ch) != WL_CFG_ACK_OK) {
+            return;
+        }
+        WL_LOGI("dap", "auto-select ch%u", (unsigned)ch);
+    }
+
+    if (s_state == WL_CFG_DAP_STARTING) {
+        /* Hold the first packet until the bridge confirms the session. */
+        if (!s_q_valid) {
+            memcpy(s_q_data, data, len);
+            s_q_len = len;
+            s_q_valid = true;
+        }
+        return;
+    }
+
+    if (s_state != WL_CFG_DAP_ACTIVE) {
+        return;
     }
 
     if (s_tx_busy) {
@@ -208,6 +242,20 @@ void dap_session_on_wmp(const wl_frame_t *f) {
                 s_deadline_ms = now_ms() + IDLE_TIMEOUT_MS;
                 notify(s_state, WL_CFG_DAP_ERR_NONE);
                 WL_LOGI("dap", "active ch%u", (unsigned)s_channel);
+                if (s_q_valid) {
+                    uint8_t tmp[WL_DAP_PACKET_MAX];
+                    uint16_t qlen = s_q_len;
+
+                    memcpy(tmp, s_q_data, qlen);
+                    s_q_valid = false;
+                    s_tx_busy = true;
+                    s_tx_subseq = s_subseq;
+                    memcpy(s_tx_data, tmp, qlen);
+                    s_tx_len = qlen;
+                    s_tx_retries = 0;
+                    s_tx_deadline_ms = now_ms() + XFER_TIMEOUT_MS;
+                    (void)send_data(s_tx_subseq, s_tx_data, s_tx_len);
+                }
             }
         } else if (action == WL_DAP_CTL_START_FAIL) {
             if (s_state == WL_CFG_DAP_STARTING) {

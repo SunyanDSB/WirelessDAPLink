@@ -23,9 +23,9 @@
 #define AP_TAR 0x04u
 #define AP_DRW 0x0Cu
 
-/* 32-bit, single auto-increment, device enabled. The upper bits
- * (MasterType/HNONSEC) are rejected by this DP and make it fault. */
-#define CSW_32BIT_INC 0x00000052u
+/* 32-bit, single auto-increment, device enabled, debug master type (bit 29):
+ * PPB reads (0xE0000000 range) stall without MasterType. */
+#define CSW_32BIT_INC 0x23000052u
 
 #define CTRL_STICKYORUN (1u << 1)
 #define CTRL_WDATAERR (1u << 3)

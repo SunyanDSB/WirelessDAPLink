@@ -120,11 +120,11 @@ def main():
         check("info capabilities", rsp == bytes([0x00, 0x01, 0x01]),
               hex_bytes(rsp))
 
-        rsp = console.run("swd dap 00 fe")
+        rsp = console.run("swd dap 00 ff")
         check("info packet size", rsp == bytes([0x00, 0x02, 0x40, 0x00]),
               hex_bytes(rsp))
 
-        rsp = console.run("swd dap 00 fd")
+        rsp = console.run("swd dap 00 fe")
         check("info packet count", rsp == bytes([0x00, 0x01, 0x01]),
               hex_bytes(rsp))
 
@@ -133,7 +133,7 @@ def main():
 
         # DP IDCODE: request 0x02 (RnW, A=0).
         rsp = console.run("swd dap 05 00 01 02")
-        ok = len(rsp) == 7 and rsp[0] == 0x05 and rsp[1] == 1 and rsp[2] == 0x02
+        ok = len(rsp) == 7 and rsp[0] == 0x05 and rsp[1] == 1 and rsp[2] == 0x01
         idcode = int.from_bytes(rsp[3:7], "little") if ok else 0
         check("transfer read IDCODE", ok and idcode != 0,
               "0x%08X" % idcode)
@@ -147,12 +147,12 @@ def main():
         tar = bytes([0x05, 0x00, 0x01, 0x05]) + \
             args.flash_base.to_bytes(4, "little")
         rsp = console.run("swd dap " + hex_bytes(tar))
-        check("ap write TAR", rsp == bytes([0x05, 0x01, 0x05]),
+        check("ap write TAR", rsp == bytes([0x05, 0x01, 0x01]),
               hex_bytes(rsp))
 
         rsp = console.run("swd dap 06 00 04 00 03")
-        ok = (len(rsp) == 20 and rsp[0] == 0x06 and rsp[1] == 0x01 and
-              rsp[2:4] == bytes([0x04, 0x00]))
+        ok = (len(rsp) == 20 and rsp[0] == 0x06 and rsp[3] == 0x01 and
+              rsp[1:3] == bytes([0x04, 0x00]))
         sp = int.from_bytes(rsp[4:8], "little") if ok else 0
         entry = int.from_bytes(rsp[8:12], "little") if ok else 0
         check("block read vectors",
@@ -168,7 +168,7 @@ def main():
         first = console.run("swd dap 06 00 04 00 03")
         second = console.run("swd dap 06 00 04 00 03")
         ok = (len(whole) == 36 and len(first) == 20 and len(second) == 20 and
-              whole[1] == 0x01 and first[1] == 0x01 and second[1] == 0x01 and
+              whole[3] == 0x01 and first[3] == 0x01 and second[3] == 0x01 and
               whole[4:] == first[4:] + second[4:])
         check("block read chunks", ok,
               "%s / %s" % (hex_bytes(whole[:8]), hex_bytes(second[:8])))
@@ -181,12 +181,12 @@ def main():
         write = bytes([0x06, 0x00, 0x01, 0x00, 0x01]) + \
             value.to_bytes(4, "little")
         rsp = console.run("swd dap " + hex_bytes(write))
-        check("block write SRAM", rsp == bytes([0x06, 0x01, 0x01, 0x00]),
+        check("block write SRAM", rsp == bytes([0x06, 0x01, 0x00, 0x01]),
               hex_bytes(rsp))
 
         console.run("swd dap " + hex_bytes(tar))
         rsp = console.run("swd dap 06 00 01 00 03")
-        ok = len(rsp) == 8 and rsp[0] == 0x06 and rsp[1] == 0x01
+        ok = len(rsp) == 8 and rsp[0] == 0x06 and rsp[3] == 0x01
         got = int.from_bytes(rsp[4:8], "little") if ok else 0
         check("block read SRAM", ok and got == value, "0x%08X" % got)
 
@@ -196,7 +196,7 @@ def main():
         wr = bytes([0x06, 0x00, 0x04, 0x00, 0x01]) + \
             b"".join(v.to_bytes(4, "little") for v in words)
         rsp = console.run("swd dap " + hex_bytes(wr))
-        ok_w = rsp == bytes([0x06, 0x01, 0x04, 0x00])
+        ok_w = rsp == bytes([0x06, 0x04, 0x00, 0x01])
         console.run("swd dap " + hex_bytes(tar))
         rsp = console.run("swd dap 06 00 04 00 03")
         expect = b"".join(v.to_bytes(4, "little") for v in words)
@@ -213,8 +213,8 @@ def main():
         console.run("swd dap " + hex_bytes(tar_flash))
         rsp15 = console.run("swd dap 06 00 14 00 03")
         rsp5 = console.run("swd dap 06 00 05 00 03")
-        ok = (len(rsp15) == 64 and rsp15[2:4] == bytes([15, 0]) and
-              len(rsp5) == 24 and rsp5[2:4] == bytes([5, 0]))
+        ok = (len(rsp15) == 64 and rsp15[1:3] == bytes([15, 0]) and
+              len(rsp5) == 24 and rsp5[1:3] == bytes([5, 0]))
         console.run("swd dap " + hex_bytes(tar_flash))
         ref15 = console.run("swd dap 06 00 0f 00 03")
         console.run("swd dap " + hex_bytes(tar_plus))
@@ -227,12 +227,12 @@ def main():
         # Match transfer against the DP IDCODE.
         rsp = console.run("swd dap " + hex_bytes(
             bytes([0x05, 0x00, 0x01, 0x12]) + idcode.to_bytes(4, "little")))
-        check("transfer match hit", rsp == bytes([0x05, 0x01, 0x12, 0x01]),
+        check("transfer match hit", rsp == bytes([0x05, 0x01, 0x01, 0x01]),
               hex_bytes(rsp))
         rsp = console.run("swd dap " + hex_bytes(
             bytes([0x05, 0x00, 0x01, 0x12]) +
             (idcode ^ 0xFF).to_bytes(4, "little")))
-        check("transfer match miss", rsp == bytes([0x05, 0x01, 0x12, 0x00]),
+        check("transfer match miss", rsp == bytes([0x05, 0x01, 0x11, 0x00]),
               hex_bytes(rsp))
 
         # ID_DAP_Info string fields.
