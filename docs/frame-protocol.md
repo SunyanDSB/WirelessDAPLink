@@ -327,7 +327,7 @@ v1 的 ESP-NOW profile 不提供此能力，`caps` 不置位。
 | 0 | 1 | 动作：0 START、1 STOP、2 START_ACK、3 START_FAIL、4 STOP_ACK |
 | 1 | 1 | 原因（`wl_status_t`） |
 
-v1 窗口深度为 1（停等）：重传超时 10 ms、最多重传 3 次、会话空闲 30 s。
+v1 窗口深度为 1（停等）：重传超时 50 ms、最多重传 3 次、会话空闲 30 s。
 重传沿用同一会话号与子序号，接收方必须幂等（重发缓存响应，不再执行）。
 `DAP_DATA` 携带的 CMSIS-DAP 报文最大 64 B（总载荷 67 B）。字段保留给将来分片。
 细节见 [protocol.md 第 2 节](protocol.md)。

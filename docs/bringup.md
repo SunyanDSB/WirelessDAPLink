@@ -536,6 +536,51 @@ DP 需要 line reset 才能恢复——表现为「第一次 AP 写后偶发锁�
 DAP 会话（`DAP_DATA` 去重、`MODE_SET`）与 RP2040/bridge 路径尚未接入，
 属 P5 后续步骤。
 
+**2026-12-08（P5 bridge DAP 转发与模式仲裁）**
+
+bridge 新增 `net/dap_route.c`：`DAP_DATA/DAP_ACK` 原样转发、START/STOP 仲裁
+（全体 `MODE_SET(PAUSE)` → 目标 `MODE_SET(DAP)` → `START_ACK`）、会话期间丢弃
+`SERIAL_DOWN`、节点离线上报。烧录后回归：RP2040 绑定自动恢复、节点在线；
+经通道 1 发送 61 B，节点 `down` 计数 +61，`tx_fail` 无增长。
+
+START/STOP 的端到端验收依赖 RP2040 DAP 会话（P5 第 4 步）；详见
+[debug-bridge.md 第 8 节](debug-bridge.md#8-dap-转发与模式仲裁p5)。
+
+**2026-12-08（P5 第 4 步：RP2040 DAP 会话与 node 执行）**
+
+- RP2040 新增 `dap_session`：`DAP_SELECT/DAP_RELEASE` 配置命令、`DAP_CTL(START/STOP)`
+  触发、`DAP_DATA` 停等转发（10 ms 超时、3 次重传）、会话期间暂停串口收发、
+  `DAP_STATUS_RPT` 上报；`GET_INFO` 的 DAP 字段改为真实状态。
+- node 新增 DAP 执行任务（core1，优先级 12）：ESP-NOW 回调只入队，worker 按
+  会话/子序号去重（重发缓存响应，不重复执行），结果经 `DAP_DATA` 回传。
+- 修复 bridge 两个问题：`dap_route` 用 1 KB 帧缓冲导致 `uart_rx` 栈溢出
+  （改用 ≤79 B 缓冲，栈 4096→6144）；ACTIVE 状态仍被启动超时打断
+  （超时判定只对启动阶段生效）。
+
+| 检查 | 结果 |
+|---|---|
+| `DAP_SELECT(1)` | ACK 0，`DAP_STATUS_RPT` STARTING → ACTIVE |
+| 会话期间串口 | 通道 1 写 64 B，RP2040 丢弃计数 +64，节点未收到 |
+| `DAP_RELEASE` | ACK 0，状态回 IDLE，串口恢复（丢弃计数不再增长） |
+| 仲裁链路 | bridge 日志 `start ch1` → `active ch1`，节点 `mode -> 1` / `2` / `0` |
+
+`python tests/usb/test_p5_dap_e2e.py --config COM52 --channel COM51`：10 项全部通过，
+包括经 WinUSB 读目标 IDCODE（F429 `0x2BA01477`）。数据面依赖 CMSIS-DAP 接口 GUID；
+该属性此前因 Windows 设备安装缓存未注册，把 `bcdDevice` 从 `0x0100` 改为 `0x0101`
+强制重新枚举后恢复（`{CDB3B5AD-...}` 出现在设备接口里）。
+
+延迟与吞吐（1 MHz SWD，60 B 块读）：
+
+| 请求 | 最小 / 平均 / 最大 |
+|---|---|
+| `DAP_Info` | 18.6 / 23.8 / 52.6 ms |
+| `DAP_Transfer` 读 IDCODE | 18.8 / 23.4 / 42.9 ms |
+| `DAP_TransferBlock` 60 B | 24.2 / 31.1 / 38.1 ms |
+
+停等重传超时因此从 10 ms 调到 50 ms（`wl_dap.h`、protocol.md 已同步）。当前
+RTT 约 24 ms、块读约 1.9 KB/s，**未达到 D3 判据**（RTT ≤15 ms、256 KB ≤40 s）；
+瓶颈是一次空口往返的固定延迟，后续需要按跳拆分耗时再优化。
+
 结论：
 
 - P3.5 的 D2 判据（1 MHz 下连续读 1 MB 无错）已在 F429 上满足（1 MB × 3 通过）；

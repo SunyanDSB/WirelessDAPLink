@@ -12,6 +12,7 @@
 #include "wl_air.h"
 #include "wl_types.h"
 #include "link/wmp.h"
+#include "net/dap_route.h"
 
 #define TAG "route"
 
@@ -165,6 +166,25 @@ void route_on_wmp(const uint8_t *frame, size_t len, const uint8_t mac[6],
         return;
     }
     (void)mark_seen(mac, rssi);
+
+    if (frame[3] == WL_TYPE_DAP_DATA || frame[3] == WL_TYPE_DAP_ACK ||
+        frame[3] == WL_TYPE_DAP_CTL) {
+        ESP_LOGD(TAG, "rx dap type 0x%02x src 0x%02x len %u", frame[3],
+                 frame[4], (unsigned)len);
+    }
+
+    /* MODE_ACK belongs to the bridge's DAP arbitration; the host never sees
+     * it. The frame header was validated by the radio layer. */
+    if (frame[3] == WL_TYPE_MODE_SET) {
+        uint16_t plen = (uint16_t)(frame[8] | ((uint16_t)frame[9] << 8));
+        if (plen <= WL_WMP_MAX_PAYLOAD &&
+            len >= (size_t)WL_WMP_HEADER_SIZE + plen + WL_WMP_CRC_SIZE &&
+            dap_route_on_mode_ack(frame[4], frame + WL_WMP_HEADER_SIZE,
+                                  plen)) {
+            return;
+        }
+    }
+
     /* Forward the frame unchanged: SRC/DST/TYPE/SEQ stay meaningful for the
      * RP2040, which routes SERIAL_UP by SRC. */
     if (uart_port_send(frame, len, 10) != 0) {
@@ -191,8 +211,28 @@ int route_send_serial(uint8_t node_id, const void *data, size_t len)
     return rc;
 }
 
-void route_stats(uint32_t *host_drop, uint32_t *air_fail)
+/* One DAP frame in flight: keep the bytes stable until ESP-NOW has copied
+ * or sent them, without waiting for the transmit callback. */
+static uint8_t s_dap_buf[128];
+
+int route_send_dap(uint8_t node_id, const void *data, size_t len)
 {
+    wl_bridge_node_t *node = route_by_node(node_id);
+    if (node == NULL || !node->online || data == NULL || len == 0 ||
+        len > sizeof(s_dap_buf)) {
+        return -1;
+    }
+    memcpy(s_dap_buf, data, len);
+    radio_begin_send();
+    int rc = radio_send(node->mac, s_dap_buf, len);
+    radio_end_send();
+    if (rc != 0) {
+        s_air_fail++;
+    }
+    return rc;
+}
+
+void route_stats(uint32_t *host_drop, uint32_t *air_fail){
     if (host_drop != NULL) {
         *host_drop = s_host_drop;
     }

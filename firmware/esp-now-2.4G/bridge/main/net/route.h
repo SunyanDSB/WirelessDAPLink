@@ -36,6 +36,11 @@ void route_on_wmp(const uint8_t *frame, size_t len, const uint8_t mac[6],
 /* Send a complete WMP frame to a node (stop-and-wait). Returns 0 on success. */
 int route_send_serial(uint8_t node_id, const void *data, size_t len);
 
+/* Low-latency send for DAP frames: queues the frame without waiting for the
+ * transmit callback (the session is stop-and-wait, so one frame is in flight
+ * at a time). Returns 0 on success. */
+int route_send_dap(uint8_t node_id, const void *data, size_t len);
+
 /* Diagnostics: host queue drops, ESP-NOW send failures. */
 void route_stats(uint32_t *host_drop, uint32_t *air_fail);
 

@@ -8,6 +8,7 @@
 #include "net/pair.h"
 #include "radio/radio.h"
 #include "net/route.h"
+#include "net/dap_route.h"
 #include "link/uart_port.h"
 #include "link/wmp.h"
 
@@ -34,6 +35,7 @@ void app_main(void)
     ESP_LOGI(TAG, "WirelessDAPLink bridge (P3)");
 
     uart_port_init();
+    dap_route_init();
     wmp_init();
 
 #if CONFIG_WL_BRIDGE_LOOPBACK

@@ -46,7 +46,7 @@ class NodeConsole:
             chunk = self.ser.read(256)
             if chunk:
                 self.buf += chunk
-            if b"swd>" in self.buf[-16:]:
+            if b"swd>" in self.buf:
                 return True
         return False
 

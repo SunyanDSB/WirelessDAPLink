@@ -9,6 +9,8 @@
 | `test_wmp_throughput.py` | 5 路 WMP 吞吐：按目标速率灌数据并逐字节校验 |
 | `test_p3_single.py` | P3 单节点验收：等通道上线、回环校验、丢弃计数不增长 |
 | `test_p5_dap_node.py` | P5 node DAP 命令层：经串口注入 CMSIS-DAP 请求，校验 Info/Transfer/TransferBlock |
+| `test_p5_dap_e2e.py` | P5 端到端：配置口 DAP_SELECT/RELEASE、模式仲裁、串口暂停、WinUSB 数据面（`--no-usb` 可跳过） |
+| `winusb_dap.py` | Windows 下直接走 WinUSB 打开 CMSIS-DAP 接口的辅助模块（不依赖 pyusb） |
 
 ## test_p3_single.py
 

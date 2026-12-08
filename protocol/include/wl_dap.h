@@ -66,9 +66,10 @@ extern "C" {
 /* Session number 0 is reserved as "none"; RP2040 picks 1..255 per session. */
 #define WL_DAP_SESSION_NONE 0u
 
-/* Stop-and-wait window (v1). */
+/* Stop-and-wait window (v1). The timeout covers a full air round trip
+ * (RP2040 -> bridge -> node -> SWD -> back); ESP-NOW adds tens of ms. */
 #define WL_DAP_WINDOW_DEPTH 1u
-#define WL_DAP_TIMEOUT_MS 10u
+#define WL_DAP_TIMEOUT_MS 50u
 #define WL_DAP_MAX_RETRIES 3u
 #define WL_DAP_IDLE_TIMEOUT_MS 30000u
 

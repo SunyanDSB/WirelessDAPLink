@@ -42,7 +42,7 @@ static void test_enum_values(void) {
     CHECK(WL_MODE_NORMAL == 0 && WL_MODE_PAUSE == 1 && WL_MODE_DAP == 2);
 
     CHECK(WL_DAP_WINDOW_DEPTH == 1u);
-    CHECK(WL_DAP_TIMEOUT_MS == 10u);
+    CHECK(WL_DAP_TIMEOUT_MS == 50u);
     CHECK(WL_DAP_MAX_RETRIES == 3u);
     CHECK(WL_DAP_IDLE_TIMEOUT_MS == 30000u);
 }

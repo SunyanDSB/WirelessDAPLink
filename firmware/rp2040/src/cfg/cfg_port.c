@@ -5,6 +5,7 @@
 #include "pico/time.h"
 #include "tusb.h"
 #include "config.h"
+#include "dap/dap_session.h"
 #include "link/wmp_link.h"
 #include "log/wl_log.h"
 #include "store/bind_store.h"
@@ -94,8 +95,7 @@ static uint8_t channel_of_addr(const uint8_t *addr, uint8_t addr_len) {
     return 0;
 }
 
-void cfg_port_notify_channel(uint8_t channel) {
-    wl_ch_status_t st;
+void cfg_port_notify_channel(uint8_t channel) {    wl_ch_status_t st;
     if (!wmp_link_ch_status(channel, &st)) {
         return;
     }
@@ -111,6 +111,11 @@ void cfg_port_notify_channel(uint8_t channel) {
     data[10] = (uint8_t)(st.drops & 0xFFu);
 
     cfg_send(WL_CFG_RSP_STATUS, s_rpt_seq++, data, sizeof(data));
+}
+
+void cfg_port_notify_dap(uint8_t state, uint8_t channel, uint8_t reason) {
+    uint8_t data[3] = {state, channel, reason};
+    cfg_send(WL_CFG_RSP_DAP_STATUS, s_rpt_seq++, data, sizeof(data));
 }
 
 static void cfg_pend_start(uint8_t kind, uint8_t cmd, uint8_t seq) {
@@ -143,8 +148,8 @@ static void cfg_dispatch(uint8_t cmd, uint8_t seq, const uint8_t *data,
             wmp_link_bound_count(),
             wmp_link_online_count(),
             WL_CFG_CHANNEL_COUNT, /* v2: channel count */
-            0x00, /* DAP state: idle */
-            0x00, /* DAP channel: none */
+            dap_session_state(),
+            dap_session_channel(),
         };
         cfg_send(WL_CFG_RSP_INFO, seq, info, sizeof(info));
         break;
@@ -244,6 +249,23 @@ static void cfg_dispatch(uint8_t cmd, uint8_t seq, const uint8_t *data,
         } else {
             cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
         }
+        break;
+    }
+    case WL_CFG_CMD_DAP_SELECT: {
+        if (len != 1 || data[0] < WL_CHANNEL_MIN ||
+            data[0] > WL_CHANNEL_MAX) {
+            cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
+            return;
+        }
+        cfg_ack(seq, dap_session_select(data[0]), cmd);
+        break;
+    }
+    case WL_CFG_CMD_DAP_RELEASE: {
+        if (len != 0) {
+            cfg_ack(seq, WL_CFG_ACK_FAIL, cmd);
+            return;
+        }
+        cfg_ack(seq, dap_session_release(), cmd);
         break;
     }
     default:

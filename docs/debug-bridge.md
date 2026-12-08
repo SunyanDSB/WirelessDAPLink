@@ -185,4 +185,38 @@ python tools\loopback.py --port COM51 --rate-kbps 8 --seconds 60
 - 多节点公平调度未实现（直发 + 互斥），见 [issues.md](issues.md) ISSUE-001；
 - 恢复重试 1.2 s × 3 次，若 node 上电更慢会跳过该通道；
 - 信道不是 6 时，新 node 无法被发现；
-- 加密 peer 上限 6/7，5 节点方案内够用。
+- 加密 peer 上限 6/7，5 节点方案内够用；
+- DAP 仲裁没有独立的主机注入入口，端到端验收依赖 RP2040 的 DAP 会话（P5 第 4 步）。
+
+---
+
+## 8. DAP 转发与模式仲裁（P5）
+
+bridge 不解析 CMSIS-DAP，只做转发与模式仲裁：
+
+| 帧 | 行为 |
+|---|---|
+| `DAP_CTL(START,k)`（dst = 节点） | 向所有在线节点单播 `MODE_SET(PAUSE)`，收齐 `MODE_ACK` 后给 k 发 `MODE_SET(DAP)`，k 确认后回 `START_ACK` |
+| `DAP_CTL(STOP)` | 向所有在线节点发 `MODE_SET(NORMAL)`，回 `STOP_ACK`；k 已失联也照发其余节点 |
+| `DAP_DATA` / `DAP_ACK` | 仅会话 ACTIVE 且 dst = k 时原样转发，其余丢弃 |
+| `SERIAL_DOWN` | 会话启动/活动期间丢弃（所有节点都不得收到串口数据） |
+
+- 启动阶段总超时 2 s；超时回 `START_FAIL(WL_ERR_TIMEOUT)` 并恢复所有节点；
+- 节点离线：启动阶段回 `START_FAIL(WL_ERR_NOT_FOUND)`，会话中回 `STOP(WL_ERR_NOT_FOUND)`；
+- `MODE_ACK` 由 bridge 消费，不转发给 RP2040；
+- 状态机在 `wmp` 任务里每 20 ms 推进一次，WiFi 回调只改标志。
+
+日志：
+
+```
+I (xxx) dap: start ch1, pausing 1 node(s)
+I (xxx) dap: active ch1, serial paused
+I (xxx) dap: stop, serial resumed
+W (xxx) dap: ch1 offline, session stopped
+```
+
+已回归：烧录 bridge 后 RP2040 绑定自动恢复、节点在线；经通道 1 发送 61 B，
+节点 `down` 计数正好 +61，链路无新增 `tx_fail`。RP2040 会话接入后
+`DAP_SELECT` → START/ACTIVE、`DAP_RELEASE` → IDLE 全链路通过（见 bringup 3.8）。
+
+> 停等重传超时按实测空口往返从 10 ms 调到 **50 ms**；启动仲裁超时仍是 2 s。

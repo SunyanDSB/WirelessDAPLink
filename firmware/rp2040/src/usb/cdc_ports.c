@@ -7,6 +7,7 @@
 
 #include "cfg/cfg_port.h"
 #include "config.h"
+#include "dap/dap_session.h"
 #include "link/wmp_link.h"
 #include "wl_cfg.h"
 
@@ -58,13 +59,21 @@ static void poll_channel(size_t idx) {
     }
 
     /* P3: channel RX ring -> SERIAL_DOWN, only while the node is online.
-     * Offline data is dropped and counted (CH_STATUS_RPT reports it); the
-     * pause flag used during DAP arrives in P5. */
+     * Offline data is dropped and counted. During a DAP session the host is
+     * still drained but everything is dropped: the nodes must not get serial
+     * data while the probe owns the link. */
     while (lwrb_get_full(&s_rx[idx]) > 0) {
         uint8_t channel = (uint8_t)(idx + 1u);
         wl_ch_status_t st;
         if (!wmp_link_ch_status(channel, &st)) {
             lwrb_skip(&s_rx[idx], lwrb_get_full(&s_rx[idx]));
+            break;
+        }
+
+        if (dap_session_blocks_serial()) {
+            lwrb_sz_t drop = lwrb_get_full(&s_rx[idx]);
+            wmp_link_ch_add_drops(channel, (uint16_t)drop);
+            lwrb_skip(&s_rx[idx], drop);
             break;
         }
 

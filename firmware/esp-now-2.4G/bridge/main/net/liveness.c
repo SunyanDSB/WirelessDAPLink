@@ -6,6 +6,7 @@
 #include "freertos/task.h"
 
 #include "net/route.h"
+#include "net/dap_route.h"
 #include "link/wmp.h"
 #include "radio/radio.h"
 #include "wl_air.h"
@@ -91,6 +92,7 @@ static void liveness_task(void *arg)
             node->online = false;
             ESP_LOGW(TAG, "node %u offline (%u ms)", (unsigned)node_id,
                      (unsigned)WL_NODE_OFFLINE_MS);
+            dap_route_node_offline(node_id);
             uint8_t payload[5] = {node_id, 0, 0x7F, 0, 0};
             (void)wmp_send(WL_TYPE_NODE_EVENT, WL_ADDR_HOST, payload,
                            sizeof(payload));

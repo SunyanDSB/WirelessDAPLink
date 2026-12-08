@@ -4,6 +4,7 @@
 #include "tusb.h"
 
 #include "cfg/cfg_port.h"
+#include "dap/dap_session.h"
 #include "link/wmp_link.h"
 #include "link/wmp_uart.h"
 #include "log/wl_log.h"
@@ -29,6 +30,7 @@ int main(void) {
     cfg_port_init();
     wl_log_init();
     bind_store_init();
+    dap_session_init();
     wmp_link_init();
     wmp_uart_init();
 
@@ -40,6 +42,7 @@ int main(void) {
         cfg_port_poll();
         wmp_uart_poll();
         wmp_link_poll();
+        dap_session_poll();
 
         if (!banner_sent && tud_ready()) {
             banner_sent = true;

@@ -14,6 +14,7 @@
 #include "net/discover.h"
 #include "net/pair.h"
 #include "net/route.h"
+#include "net/dap_route.h"
 
 #define TAG "wmp"
 
@@ -237,6 +238,12 @@ void wmp_on_frame(const wl_frame_t *f)
         }
         break;
     case WL_TYPE_SERIAL_DOWN: {
+        if (dap_route_serial_blocked()) {
+            /* DAP owns the air for now: the nodes must not receive serial
+             * data, and the host already counts these as dropped. */
+            ESP_LOGD(TAG, "serial down held during dap");
+            break;
+        }
         /* Rebuild the full WMP frame: the node expects the same frame format
          * the RP2040 produced, not the bare payload. */
         uint8_t frame[WL_WMP_MAX_FRAME];
@@ -252,6 +259,11 @@ void wmp_on_frame(const wl_frame_t *f)
         }
         break;
     }
+    case WL_TYPE_DAP_DATA:
+    case WL_TYPE_DAP_ACK:
+    case WL_TYPE_DAP_CTL:
+        dap_route_on_host(f);
+        break;
     default:
         ESP_LOGD(TAG, "type 0x%02X ignored", (unsigned)f->type);
         break;
@@ -278,7 +290,9 @@ static void wmp_task(void *arg)
             send_heartbeat();
         }
 
-        vTaskDelay(pdMS_TO_TICKS(100));
+        dap_route_tick();
+
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 

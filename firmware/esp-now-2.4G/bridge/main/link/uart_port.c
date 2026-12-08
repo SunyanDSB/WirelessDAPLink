@@ -86,7 +86,7 @@ void uart_port_init(void)
     }
 
     /* Core 1 keeps WiFi/ESP-NOW work on core 0. */
-    xTaskCreatePinnedToCore(uart_rx_task, "uart_rx", 4096, NULL, 10, NULL, 1);
+    xTaskCreatePinnedToCore(uart_rx_task, "uart_rx", 6144, NULL, 10, NULL, 1);
     xTaskCreatePinnedToCore(uart_tx_task, "uart_tx", 3072, NULL, 8, NULL, 1);
 
     ESP_LOGI(TAG, "UART1 %d baud, flow %s, TX %d RX %d RTS %d CTS %d",

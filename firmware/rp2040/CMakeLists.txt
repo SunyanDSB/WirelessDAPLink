@@ -43,6 +43,7 @@ add_executable(wireless_daplink_rp2040
     src/link/wmp_uart.c
     src/link/wmp_link.c
     src/store/bind_store.c
+    src/dap/dap_session.c
     src/log/wl_log.c
     src/log/usb_log.c
 

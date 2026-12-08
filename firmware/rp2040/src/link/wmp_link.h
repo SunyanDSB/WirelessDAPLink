@@ -56,8 +56,13 @@ void wmp_link_ch_add_drops(uint8_t channel, uint16_t n);
  */
 size_t wmp_link_send_serial(uint8_t node_id, const uint8_t *data, size_t len);
 
-bool wmp_link_send_discover(uint16_t duration_ms);
-bool wmp_link_send_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len,
+/* Queue one arbitrary end-to-end frame to a node (DAP_DATA / DAP_ACK /
+ * DAP_CTL). Returns false when the link is down, the length exceeds the
+ * negotiated payload, or the TX queue is full. */
+bool wmp_link_send_frame(uint8_t type, uint8_t node_id, const uint8_t *payload,
+                         uint16_t len);
+
+bool wmp_link_send_discover(uint16_t duration_ms);bool wmp_link_send_bind(uint8_t channel, const uint8_t *addr, uint8_t addr_len,
                         uint8_t flags);
 bool wmp_link_send_unbind(uint8_t channel);
 

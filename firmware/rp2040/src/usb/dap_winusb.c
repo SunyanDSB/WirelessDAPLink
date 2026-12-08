@@ -2,6 +2,7 @@
 
 #include "tusb.h"
 #include "pico/usb_reset.h" /* usbd_pvt + reset class driver functions */
+#include "dap/dap_session.h"
 #include "log/wl_log.h"
 
 #define DAP_EP_OUT 0x07
@@ -67,8 +68,8 @@ static bool dap_xfer_cb(uint8_t rhport, uint8_t ep_addr,
     (void)xferred_bytes;
 
     if (ep_addr == DAP_EP_OUT) {
-        if (result == XFER_RESULT_SUCCESS) {
-            /* P5 will consume s_rx here. */
+        if (result == XFER_RESULT_SUCCESS && xferred_bytes != 0) {
+            dap_session_on_usb_packet(s_rx, (uint16_t)xferred_bytes);
         }
         usbd_edpt_xfer(rhport, DAP_EP_OUT, s_rx, sizeof(s_rx));
     } else if (ep_addr == DAP_EP_IN) {

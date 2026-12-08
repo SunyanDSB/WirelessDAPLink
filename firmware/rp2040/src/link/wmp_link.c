@@ -7,6 +7,7 @@
 
 #include "cfg/cfg_port.h"
 #include "config.h"
+#include "dap/dap_session.h"
 #include "link/wmp_uart.h"
 #include "log/wl_log.h"
 #include "store/bind_store.h"
@@ -344,6 +345,10 @@ static void route_serial_up(const wl_frame_t *f) {
     if (channel == 0 || f->len == 0) {
         return;
     }
+    if (dap_session_blocks_serial()) {
+        wmp_link_ch_add_drops(channel, (uint16_t)f->len);
+        return;
+    }
     size_t written = cdc_ports_channel_write((size_t)(channel - 1u), f->payload,
                                              f->len);
     if (written < f->len) {
@@ -384,6 +389,11 @@ static void on_frame(const wl_frame_t *f) {
         break;
     case WL_TYPE_NODE_EVENT:
         on_node_event(f);
+        break;
+    case WL_TYPE_DAP_DATA:
+    case WL_TYPE_DAP_ACK:
+    case WL_TYPE_DAP_CTL:
+        dap_session_on_wmp(f);
         break;
     case WL_TYPE_LOG:
         WL_LOGD("mod", "%.*s", (int)f->len, (const char *)f->payload);
@@ -526,6 +536,39 @@ size_t wmp_link_send_serial(uint8_t node_id, const uint8_t *data, size_t len) {
     }
     s_tx_seq++;
     return len;
+}
+
+bool wmp_link_send_frame(uint8_t type, uint8_t node_id, const uint8_t *payload,
+                         uint16_t len) {
+    if (!s_up || payload == NULL || len == 0) {
+        return false;
+    }
+    if (node_id < WL_NODE_ID_MIN || node_id > WL_NODE_ID_MAX) {
+        return false;
+    }
+    if (len > wmp_link_max_payload()) {
+        return false;
+    }
+
+    size_t n = wl_frame_encode(s_frame_buf, sizeof(s_frame_buf), WL_WMP_VER,
+                               type, WL_ADDR_HOST, WL_ADDR_NODE(node_id),
+                               s_tx_seq, payload, len);
+    if (n == 0) {
+        return false;
+    }
+    if (lwrb_get_free(&s_ser) < (lwrb_sz_t)n + 2u) {
+        return false;
+    }
+
+    uint8_t prefix[2] = {(uint8_t)(n & 0xFFu), (uint8_t)((n >> 8) & 0xFFu)};
+    if (lwrb_write(&s_ser, prefix, sizeof(prefix)) != sizeof(prefix)) {
+        return false;
+    }
+    if (lwrb_write(&s_ser, s_frame_buf, n) != n) {
+        return false;
+    }
+    s_tx_seq++;
+    return true;
 }
 
 bool wmp_link_send_discover(uint16_t duration_ms) {

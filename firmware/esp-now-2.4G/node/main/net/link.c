@@ -4,11 +4,16 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
 
+#include "dap/dap_cmd.h"
 #include "net/pair.h"
 #include "radio/radio.h"
 #include "uart/user_uart.h"
 #include "wl_air.h"
+#include "wl_dap.h"
 #include "wl_wmp.h"
 
 #define TAG "link"
@@ -21,6 +26,17 @@
 #define MODE_PAUSED 1u
 #define MODE_DAP 2u
 
+#define DAP_QUEUE_DEPTH 4u
+
+/* One DAP request handed from the ESP-NOW callback to the DAP worker. */
+typedef struct {
+    uint8_t session;
+    uint8_t subseq;
+    uint8_t flags;
+    uint16_t len;
+    uint8_t data[WL_DAP_PACKET_MAX];
+} dap_req_t;
+
 static wl_parser_t s_parser;
 static wl_frame_t s_frame;
 static uint8_t s_tx_seq;
@@ -29,9 +45,78 @@ static uint32_t s_last_heartbeat_ms;
 static uint32_t s_last_status_ms;
 static uint8_t s_mode;
 
+/* DAP session state shared with the worker (only the worker touches the
+ * cache; the callback only enqueues). */
+static QueueHandle_t s_dap_q;
+static uint8_t s_dap_session;
+static uint8_t s_dap_subseq;
+static bool s_dap_have_last;
+static uint8_t s_dap_cache[3 + WL_DAP_PACKET_MAX];
+static uint16_t s_dap_cache_len;
+static volatile bool s_dap_reset;
+static uint8_t s_dap_tx_seq;
+
 static uint32_t now_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static void send_dap_response(const uint8_t *payload, uint16_t len)
+{
+    uint8_t frame[WL_WMP_MAX_FRAME];
+    size_t n = wl_frame_encode(frame, sizeof(frame), WL_WMP_VER,
+                               WL_TYPE_DAP_DATA, pair_node_addr(),
+                               WL_ADDR_HOST, s_dap_tx_seq++, payload, len);
+    if (n != 0) {
+        (void)radio_send(pair_bridge_mac(), frame, n);
+    }
+}
+
+/* DAP packets are executed on core1: the SWD engine's dedicated GPIO
+ * channels live there, and the ESP-NOW callback must not block. */
+static void dap_worker(void *arg)
+{
+    (void)arg;
+    dap_req_t req;
+    uint8_t rsp[DAP_RSP_MAX];
+    uint8_t payload[3 + WL_DAP_PACKET_MAX];
+
+    for (;;) {
+        if (xQueueReceive(s_dap_q, &req, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        if (s_dap_reset) {
+            dap_cmd_reset();
+            s_dap_have_last = false;
+            s_dap_reset = false;
+        }
+
+        if (s_dap_have_last && req.session == s_dap_session &&
+            req.subseq == s_dap_subseq) {
+            /* Retransmit: resend the cached response, never execute twice. */
+            send_dap_response(s_dap_cache, s_dap_cache_len);
+            continue;
+        }
+
+        size_t rlen = dap_cmd_execute(req.data, req.len, rsp, sizeof(rsp));
+        payload[0] = req.session;
+        payload[1] = req.subseq;
+        payload[2] = req.flags;
+        if (rlen > 0) {
+            memcpy(payload + 3, rsp, rlen);
+        }
+        s_dap_session = req.session;
+        s_dap_subseq = req.subseq;
+        s_dap_have_last = true;
+        s_dap_cache_len = (uint16_t)(3u + rlen);
+        if (s_dap_cache_len <= sizeof(s_dap_cache)) {
+            memcpy(s_dap_cache, payload, s_dap_cache_len);
+        }
+        send_dap_response(payload, (uint16_t)(3u + rlen));
+        ESP_LOGD(TAG, "dap rsp s%u n%u len%u", (unsigned)req.session,
+                 (unsigned)req.subseq, (unsigned)rlen);
+    }
 }
 
 static void send_mode_ack(uint8_t mode)
@@ -71,6 +156,11 @@ void link_init(void)
     s_last_status_ms = 0;
     s_mode = MODE_NORMAL;
     user_uart_set_paused(false);
+
+    s_dap_q = xQueueCreate(DAP_QUEUE_DEPTH, sizeof(dap_req_t));
+    if (s_dap_q != NULL) {
+        xTaskCreatePinnedToCore(dap_worker, "dap", 4096, NULL, 12, NULL, 1);
+    }
 }
 
 void link_on_wmp(const uint8_t *data, size_t len, const uint8_t mac[6],
@@ -96,9 +186,32 @@ void link_on_wmp(const uint8_t *data, size_t len, const uint8_t mac[6],
                 if (mode <= MODE_DAP) {
                     s_mode = mode;
                     user_uart_set_paused(mode != MODE_NORMAL);
+                    if (mode == MODE_DAP) {
+                        s_dap_reset = true;
+                    }
                     ESP_LOGI(TAG, "mode -> %u", (unsigned)mode);
                 }
                 send_mode_ack(mode);
+            }
+            break;
+        case WL_TYPE_DAP_DATA:
+            if (s_frame.len >= 3 &&
+                (size_t)(s_frame.len - 3u) <= WL_DAP_PACKET_MAX) {
+                dap_req_t req;
+                req.session = s_frame.payload[0];
+                req.subseq = s_frame.payload[1];
+                req.flags = s_frame.payload[2];
+                req.len = (uint16_t)(s_frame.len - 3u);
+                memcpy(req.data, s_frame.payload + 3, req.len);
+                if (s_dap_q == NULL ||
+                    xQueueSend(s_dap_q, &req, 0) != pdTRUE) {
+                    /* Dropped: the RP2040 retransmits the same subseq. */
+                    ESP_LOGW(TAG, "dap queue full");
+                } else {
+                    ESP_LOGD(TAG, "dap req s%u n%u len%u",
+                             (unsigned)req.session, (unsigned)req.subseq,
+                             (unsigned)req.len);
+                }
             }
             break;
         default:
