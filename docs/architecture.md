@@ -773,9 +773,9 @@ protocol/
   src/
     wl_wmp.c            帧编解码、解析器、HELLO、TLV 的实现
 firmware/
-  third_party/
-    lwrb/               MIT 环形缓冲（RP2040 通道队列）
   rp2040/
+    third_party/
+      lwrb/             MIT 环形缓冲（通道队列，随工程集成）
     src/
       main.c            初始化 + 主循环
       usb/              TinyUSB 描述符、6×CDC、DAP WinUSB（含 WCID）
@@ -785,7 +785,7 @@ firmware/
       stream/           每通道下发队列与轮转
       store/            Flash 双槽绑定表
       log/              调试日志（UART 调试脚）
-  esp32s3/
+  esp-now-2.4G/
     components/         两端共享
       wl_wmp/           引用 protocol/include，WMP 帧编解码
       wl_profile_espnow/ 当前 profile：peer、发现、加密、RSSI

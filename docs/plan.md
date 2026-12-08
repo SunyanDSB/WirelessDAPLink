@@ -35,8 +35,8 @@
 | 固件 | 目录 | 职责 | 直接依赖 |
 |---|---|---|---|
 | **RP2040** | `firmware/rp2040` | USB 复合设备、配置口、绑定表、DAP 会话与窗口 | `protocol/`、Pico SDK 2.3.1、TinyUSB 0.18 |
-| **bridge** | `firmware/esp32s3/bridge` | WMP 端点、ESP-NOW profile、路由 | `protocol/`、ESP-IDF 5.5.4 |
-| **node** | `firmware/esp32s3/node` | ESP-NOW 端点、用户 UART、SWD/DAP 执行 | `protocol/`、ESP-IDF 5.5.4、目标板 |
+| **bridge** | `firmware/esp-now-2.4G/bridge` | WMP 端点、ESP-NOW profile、路由 | `protocol/`、ESP-IDF 5.5.4 |
+| **node** | `firmware/esp-now-2.4G/node` | ESP-NOW 端点、用户 UART、SWD/DAP 执行 | `protocol/`、ESP-IDF 5.5.4、目标板 |
 
 依赖方向：
 

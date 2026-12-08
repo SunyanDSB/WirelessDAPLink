@@ -112,7 +112,7 @@ CMake 需要：
    - DAP 的 `DeviceInterfaceGUIDs = {CDB3B5AD-293B-4663-AA36-1AAE46463776}`
    - `tud_vendor_control_xfer_cb` 处理 `bRequest = 1`、`wIndex = 7`
    - `usbd_app_driver_get_cb` 返回 DAP + 复位两个 class driver
-5. CDC 环：使用 vendored **LwRB**（`firmware/third_party/lwrb`，MIT，v3.4.0），5 路通道各 4 KB 下行 / 8 KB 上行；
+5. CDC 环：使用 vendored **LwRB**（`firmware/rp2040/third_party/lwrb`，MIT，v3.4.0），5 路通道各 4 KB 下行 / 8 KB 上行；
    通知端点不发 `SERIAL_STATE`，空闲回 NAK。
 6. 配置口：`AA 55` 同步、`LEN ≤ 1024`、CRC16、半包/粘包；实现 `GET_INFO`（10 B）、`ACK`、未知命令回失败。
 7. 日志：`wl_log` 分级（`NONE/ERR/WRN/INF/DBG`），编译期 `WL_LOG_LEVEL` 过滤，默认 INFO；

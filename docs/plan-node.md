@@ -35,7 +35,7 @@
 export IDF_PATH=/home/dai/esp/v5.5.4/esp-idf
 export IDF_PYTHON_ENV_PATH=/home/dai/.espressif/tools/python/v5.5.4/venv
 export IDF_TOOLS_PATH=/home/dai/.espressif/tools
-cd /mnt/d/Code/WirelessDAPLink/firmware/esp32s3/node
+cd /mnt/d/Code/WirelessDAPLink/firmware/esp-now-2.4G/node
 idf.py -B /home/dai/build/wl_node build
 ```
 

@@ -20,9 +20,9 @@
 ```
 firmware/
   rp2040/                近端主控，Pico SDK CMake 工程
-  esp32s3/
-    bridge/              近端 ESP32-S3，ESP-IDF 工程
-    node/                远端 ESP32-S3，ESP-IDF 工程
+  esp-now-2.4G/          ESP-NOW 2.4 GHz 无线链路（ESP32-S3）
+    bridge/              近端桥，ESP-IDF 工程
+    node/                远端节点，ESP-IDF 工程
     components/          两个 ESP-IDF 工程共享的组件
 protocol/                RP2040 与 ESP32-S3 共享的协议头
 host/                    PC 侧工具
@@ -34,7 +34,7 @@ tools/                   辅助脚本
 ## 构建环境
 
 - **RP2040**：Windows + Pico SDK 2.3.1 + Pico VS Code 扩展。打开 `firmware/rp2040`。
-- **ESP32-S3**：WSL + ESP-IDF v5.5.4（EIM 安装）。分别打开 `firmware/esp32s3/bridge` 和 `firmware/esp32s3/node`，build 目录建议放在 WSL 的 ext4 文件系统。
+- **ESP32-S3**：WSL + ESP-IDF v5.5.4（EIM 安装）。分别打开 `firmware/esp-now-2.4G/bridge` 和 `firmware/esp-now-2.4G/node`，build 目录建议放在 WSL 的 ext4 文件系统。
 - 三个工程使用独立窗口，不要合并成一个多根构建工作区。
 
 ## 文档

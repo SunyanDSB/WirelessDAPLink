@@ -238,7 +238,7 @@ P2 的 WMP 承载已与 RP2040 实测通过；P3 补上 ESP-NOW、发现、配�
 
 ```bash
 . /home/dai/.espressif/tools/activate_idf_v5.5.4.sh
-cd /mnt/d/Code/WirelessDAPLink/firmware/esp32s3/bridge
+cd /mnt/d/Code/WirelessDAPLink/firmware/esp-now-2.4G/bridge
 idf.py -B /home/dai/build/wl_bridge build
 idf.py -B /home/dai/build/wl_bridge -p /dev/ttyUSB0 flash
 ```
@@ -282,7 +282,7 @@ P3 实现：ANNOUNCE 广播、配对、用户 UART 透传、加密心跳；配�
 
 ```bash
 . /home/dai/.espressif/tools/activate_idf_v5.5.4.sh
-cd /mnt/d/Code/WirelessDAPLink/firmware/esp32s3/node
+cd /mnt/d/Code/WirelessDAPLink/firmware/esp-now-2.4G/node
 idf.py -B /home/dai/build/wl_node set-target esp32s3
 idf.py -B /home/dai/build/wl_node build
 idf.py -B /home/dai/build/wl_node -p <PORT> flash

@@ -1,6 +1,6 @@
 # bridge 闭环调试手册
 
-> 对象：`firmware/esp32s3/bridge`（WMP 端点 + ESP-NOW + 配对/路由/存活）
+> 对象：`firmware/esp-now-2.4G/bridge`（WMP 端点 + ESP-NOW + 配对/路由/存活）
 > 关联：[plan-bridge.md](plan-bridge.md)、[bringup.md](bringup.md)、[issues.md](issues.md)
 > 目的：一台设备、一份文档，按顺序确认 bridge 侧“供电—串口—ESP-NOW—配对—转发—恢复”全部正常。
 
@@ -33,7 +33,7 @@ UART1 引脚（[plan-bridge.md](plan-bridge.md) 默认）：
 export IDF_PATH=/home/dai/esp/v5.5.4/esp-idf
 export IDF_PYTHON_ENV_PATH=/home/dai/.espressif/tools/python/v5.5.4/venv
 export IDF_TOOLS_PATH=/home/dai/.espressif/tools
-cd /mnt/d/Code/WirelessDAPLink/firmware/esp32s3/bridge
+cd /mnt/d/Code/WirelessDAPLink/firmware/esp-now-2.4G/bridge
 idf.py -B /home/dai/build/wl_bridge build
 idf.py -B /home/dai/build/wl_bridge -p /dev/ttyUSB0 flash
 ```

@@ -8,8 +8,8 @@ build/
 *.map
 
 # ESP-IDF
-firmware/esp32s3/**/sdkconfig
-firmware/esp32s3/**/sdkconfig.old
+firmware/esp-now-2.4G/**/sdkconfig
+firmware/esp-now-2.4G/**/sdkconfig.old
 sdkconfig.old
 .espressif/
 managed_components/

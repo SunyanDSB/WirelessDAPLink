@@ -1,6 +1,6 @@
 # node 闭环调试手册
 
-> 对象：`firmware/esp32s3/node`（ESP-NOW 节点 + 用户 UART + SWD 引擎）
+> 对象：`firmware/esp-now-2.4G/node`（ESP-NOW 节点 + 用户 UART + SWD 引擎）
 > 关联：[plan-node.md](plan-node.md)、[bringup.md](bringup.md)、[issues.md](issues.md)
 > 目的：一台设备、一份文档，按顺序确认 node 侧“配对—串口—SWD”全部正常，并记录踩过的坑。
 
@@ -32,7 +32,7 @@ I (xxx) app: WirelessDAPLink bridge   ← bridge
 export IDF_PATH=/home/dai/esp/v5.5.4/esp-idf
 export IDF_PYTHON_ENV_PATH=/home/dai/.espressif/tools/python/v5.5.4/venv
 export IDF_TOOLS_PATH=/home/dai/.espressif/tools
-cd /mnt/d/Code/WirelessDAPLink/firmware/esp32s3/node
+cd /mnt/d/Code/WirelessDAPLink/firmware/esp-now-2.4G/node
 idf.py -B /home/dai/build/wl_node build
 idf.py -B /home/dai/build/wl_node -p /dev/ttyUSB0 flash
 ```

@@ -8,7 +8,7 @@
  * rebuild; there are no matching CMake options any more.
  *
  * The ESP32-S3 bridge is an ESP-IDF project and keeps using menuconfig
- * (firmware/esp32s3/bridge/main/Kconfig.projbuild).
+ * (firmware/esp-now-2.4G/bridge/main/Kconfig.projbuild).
  *
  * Protocol constants (frame layout, message types, limits shared with the
  * bridge and the host) stay in protocol/include and must not be changed here.

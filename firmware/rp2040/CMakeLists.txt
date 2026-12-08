@@ -47,13 +47,13 @@ add_executable(wireless_daplink_rp2040
     src/log/usb_log.c
 
     ${CMAKE_CURRENT_LIST_DIR}/../../protocol/src/wl_wmp.c
-    ${CMAKE_CURRENT_LIST_DIR}/../third_party/lwrb/lwrb.c
+    ${CMAKE_CURRENT_LIST_DIR}/third_party/lwrb/lwrb.c
 )
 
 target_include_directories(wireless_daplink_rp2040 PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src
     ${CMAKE_CURRENT_LIST_DIR}/../../protocol/include
-    ${CMAKE_CURRENT_LIST_DIR}/../third_party
+    ${CMAKE_CURRENT_LIST_DIR}/third_party
 )
 
 target_compile_definitions(wireless_daplink_rp2040 PRIVATE

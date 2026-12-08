@@ -1,8 +1,8 @@
 {
     "folders": [
         { "name": "RP2040", "path": "firmware/rp2040" },
-        { "name": "ESP32-S3 bridge", "path": "firmware/esp32s3/bridge" },
-        { "name": "ESP32-S3 node", "path": "firmware/esp32s3/node" },
+        { "name": "ESP-NOW 2.4G bridge", "path": "firmware/esp-now-2.4G/bridge" },
+        { "name": "ESP-NOW 2.4G node", "path": "firmware/esp-now-2.4G/node" },
         { "name": "protocol", "path": "protocol" },
         { "name": "tests", "path": "tests" },
         { "name": "host", "path": "host" },

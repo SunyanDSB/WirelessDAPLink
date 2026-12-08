@@ -1,4 +1,4 @@
-# ESP32-S3 固件
+# ESP-NOW 2.4 GHz 固件（ESP32-S3）
 
 两个独立的 ESP-IDF 工程，共享 `components/`：
 
@@ -18,7 +18,7 @@
 export IDF_PATH=/home/dai/esp/v5.5.4/esp-idf
 export IDF_PYTHON_ENV_PATH=/home/dai/.espressif/tools/python/v5.5.4/venv
 export IDF_TOOLS_PATH=/home/dai/.espressif/tools
-cd /mnt/d/Code/WirelessDAPLink/firmware/esp32s3/bridge
+cd /mnt/d/Code/WirelessDAPLink/firmware/esp-now-2.4G/bridge
 idf.py -B /home/dai/build/wl_bridge set-target esp32s3
 idf.py -B /home/dai/build/wl_bridge build
 ```
@@ -46,6 +46,6 @@ idf.py -B /home/dai/build/wl_node -p /dev/ttyACM0 flash monitor
 - bridge：`--compile-commands-dir=/home/dai/build/wl_bridge`
 - node：`--compile-commands-dir=/home/dai/build/wl_node`
 
-`firmware/esp32s3/.clangd` 移除了几个 GCC 专有参数（`-fno-shrink-wrap` 等），否则 clangd 会报 `drv_unknown_argument`。
+`firmware/esp-now-2.4G/.clangd` 移除了几个 GCC 专有参数（`-fno-shrink-wrap` 等），否则 clangd 会报 `drv_unknown_argument`。
 
 > 这些配置使用 Linux 路径和 Linux 版 clangd，必须在 **Remote-WSL** 窗口中打开 bridge/node 才能生效；Windows 窗口里 clangd 会找不到该可执行文件。

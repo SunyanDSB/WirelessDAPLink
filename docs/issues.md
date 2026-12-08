@@ -14,7 +14,7 @@
 - **首次记录**：2026-12-06
 - **状态**：未解决。队列 + 轮转调度在实物上不稳定，已回退为「互斥 + 停等直发」。
 - **影响**：多节点并发时没有公平性与每节点限速；一路饱和会拖慢其他通道和心跳。
-- **相关代码**：`firmware/esp32s3/bridge/main/net/route.c`、`main/link/wmp.c`、
+- **相关代码**：`firmware/esp-now-2.4G/bridge/main/net/route.c`、`main/link/wmp.c`、
   `main/radio/radio.c`、`main/net/liveness.c`
 - **相关文档**：`plan-bridge.md` P4、`bringup.md` 3.6
 
