@@ -42,6 +42,14 @@ int swd_bitbang_turnaround(void);
 void swd_idle_clocks(int clocks);
 void swd_idle_clocks_high(int clocks);
 
+/* Shift `nbits` bits LSB-first out on SWDIO, one per SWCLK cycle
+ * (CMSIS-DAP SWJ_Sequence / SWD_Sequence output). */
+void swd_bitbang_write_bits(const uint8_t *data, uint32_t nbits);
+
+/* Clock `nbits` bits in from SWDIO, packed LSB-first
+ * (SWD_Sequence input). SWDIO is released first. */
+void swd_bitbang_read_bits(uint8_t *data, uint32_t nbits);
+
 /* Connection sequence variant (see swd_bitbang.c). */
 void swd_bitbang_set_sequence(int variant);
 int swd_bitbang_sequence(void);

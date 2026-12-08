@@ -132,6 +132,7 @@ python tools\loopback.py --port COM51 --rate-kbps 8 --seconds 60
 | `swd write <addr> <val>` | 通过 AP 写内存 |
 | `swd bench <addr> [kb] [iters]` | 批量读，统计吞吐与错误 |
 | `swd wbench <addr> [kb]` | 批量写后读回校验，统计写/校验吞吐 |
+| `swd dap <hex...>` | 把原始 CMSIS-DAP 请求交给 DAP 命令层执行（P5），打印响应 |
 | `swd probe [req] [order]` | 原始请求抓 80 个时钟采样 |
 | `swd perf [n]` | 计时 n 次 DP 读/写传输，测单次传输耗时 |
 | `swd scan` | 扫描哪些请求字节能收到 ACK |
@@ -311,7 +312,10 @@ SWCLK/SWDIO 均为 dedicate GPIO 输出通道、块读 32 字/临界区）：
    323 KB/s、写约 386 KB/s；
 8. **turnaround 固定 1**：改成 2 以上会直接失败（实测 ack 4/FAULT）；
 9. **失败重连仍保留**：`swd_mem_read/write` 仍会在失败后重新 line reset 并重试
-   最多 6 次，作为兜底；正常配置下不应触发。
+   最多 6 次，作为兜底；正常配置下不应触发；
+10. **AP 必须先上电**：目标在 `CDBGPWRUPREQ` 未确认前接受 AP 写会回 ack 1，但下一条
+   传输回 `ack 7` 并锁死。`DAP_Connect` 现在调用 `swd_ap_init()`（上电、选择 AP0、
+   CSW=0x52），`swd read/write` 走 `select_ap0()` 本来就有这一步。
 
 ### B6 参考实现（备查）
 

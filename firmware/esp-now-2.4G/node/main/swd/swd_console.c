@@ -15,6 +15,7 @@
 
 #include "swd/swd_bitbang.h"
 #include "swd/swd_dp_ap.h"
+#include "dap/dap_cmd.h"
 
 #define TAG "swdcmd"
 
@@ -99,6 +100,7 @@ static void usage(void)
            "       swd apr <addr>\n"
            "       swd apseq\n"
            "       swd diag\n"
+           "       swd dap <hex bytes...>   (raw CMSIS-DAP request)\n"
            "addr/val accept 0x-prefixed hex\n");
 }
 
@@ -722,6 +724,41 @@ static int do_write(int argc, char **argv)
     return 0;
 }
 
+/* Offline CMSIS-DAP path: hand a raw request packet to the same command
+ * layer the WMP DAP_DATA path will use, and print the response. */
+static int do_dap(int argc, char **argv)
+{
+    uint8_t req[DAP_RSP_MAX];
+    uint8_t rsp[DAP_RSP_MAX];
+    size_t n = 0;
+
+    for (int i = 2; i < argc && n < sizeof(req); i++) {
+        char *end = NULL;
+        unsigned long v = strtoul(argv[i], &end, 16);
+        if (end == argv[i] || *end != '\0' || v > 0xFFul) {
+            printf("bad byte '%s'\n", argv[i]);
+            return 1;
+        }
+        req[n++] = (uint8_t)v;
+    }
+    if (n == 0) {
+        printf("usage: swd dap <hex bytes...>  e.g. swd dap 00 f0\n");
+        return 1;
+    }
+
+    size_t rlen = dap_cmd_execute(req, n, rsp, sizeof(rsp));
+    if (rlen == 0) {
+        printf("no response\n");
+        return 1;
+    }
+    printf("rsp %u:", (unsigned)rlen);
+    for (size_t i = 0; i < rlen; i++) {
+        printf(" %02x", rsp[i]);
+    }
+    printf("\n");
+    return 0;
+}
+
 static int do_bench(int argc, char **argv)
 {
     if (argc < 3) {
@@ -881,6 +918,9 @@ static int do_swd(int argc, char **argv)
     }
     if (strcmp(argv[1], "diag") == 0) {
         return run_on_worker(do_diag, argc, argv);
+    }
+    if (strcmp(argv[1], "dap") == 0) {
+        return run_on_worker(do_dap, argc, argv);
     }
     usage();
     return 1;

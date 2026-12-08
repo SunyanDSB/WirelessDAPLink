@@ -24,3 +24,21 @@ else()
 endif()
 
 add_test(NAME wmp COMMAND wmp_tests)
+
+add_executable(dap_tests
+    protocol/test_wl_dap.c
+    ${CMAKE_CURRENT_LIST_DIR}/../protocol/src/wl_wmp.c
+    ${CMAKE_CURRENT_LIST_DIR}/../protocol/src/wl_dap.c
+)
+
+target_include_directories(dap_tests PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/../protocol/include
+)
+
+if(MSVC)
+    target_compile_options(dap_tests PRIVATE /W4)
+else()
+    target_compile_options(dap_tests PRIVATE -Wall -Wextra -Werror)
+endif()
+
+add_test(NAME dap COMMAND dap_tests)

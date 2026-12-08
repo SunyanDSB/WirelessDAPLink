@@ -498,6 +498,44 @@ SWCLK 与 SWDIO 都路由到 dedicate GPIO 输出通道（Xtensa `ee.wr_mask_gpi
 | 写 + 回读 / 复位 → 读 | 通过 |
 | ESP-NOW | `state paired, bridge online, drops 0, tx_fail 0` |
 
+**2026-12-08（P5 node DAP 命令层）**
+
+`dap_cmd` 实现 CMSIS-DAP 命令集（Info、HostStatus、Connect、Disconnect、
+TransferConfigure、Transfer、TransferBlock、TransferAbort、WriteABORT、Delay、
+ResetTarget、SWJ_*、SWD_Configure、SWD_Sequence），串口新增 `swd dap <hex…>`
+本地注入入口。
+
+| 检查 | F103C8T6（`0x1BA01477`） | F429（`0x2BA01477`） |
+|---|---|---|
+| Info capabilities / packet size / count | `0x01` / 64 / 1 | 同左 |
+| Connect(SWD)、Transfer 读 IDCODE | 通过 | 通过 |
+| CSW/TAR 写入、TransferBlock 读向量表 | SP `0x20005000`、入口 `0x0800223D` | SP `0x20020000`、入口 `0x080006FD` |
+| 连续块读流水线（4+4 与 8 字一致） | 通过 | 通过 |
+| 20 字请求按 64 B 包截为 15 字并续读 | — | 通过 |
+| SRAM 单字 / 4 字块写 + 回读 | 一致 | 一致 |
+| match 命中 / 不命中 | — | `1` / `0` |
+| Info 字符串、HostStatus、SWJ_Clock | — | 通过 |
+| SWJ_Sequence、SWD_Configure、ResetTarget+重连 | 通过 | 通过 |
+| 未知命令 | 回 `0xFF` | 回 `0xFF` |
+
+```powershell
+python tests/usb/test_p5_dap_node.py --port /dev/ttyUSB0
+python tests/usb/test_p5_dap_node.py --port /dev/ttyUSB0 --clock 4000000
+```
+
+共 24 项检查。修复 `swd_ap_init` 后两块目标板均复测：F103（1 MHz ×3、4 MHz ×1）与
+F429（1 MHz ×3、4 MHz ×1）全部 24/24；两块板 1 MHz 下「connect→AP 写→读」压测
+各 100 轮，0 失败。修复前 F429 在 2 MHz 与 4 MHz 也各跑过 1 轮 24/24（同版本命令层、
+未含上电修复），此项保留作参考。
+
+定位并修复：`DAP_Connect` 原先只做 line reset + IDCODE，没有给 AP 上电。目标在
+`CDBGPWRUPREQ` 未确认前接受 AP 写时，写入本身回 ack 1，但下一条传输回 `ack 7`，
+DP 需要 line reset 才能恢复——表现为「第一次 AP 写后偶发锁死」。现在
+`DAP_Connect` 成功后调用 `swd_ap_init()`（上电调试域、选择 AP0、CSW=0x52）。
+
+DAP 会话（`DAP_DATA` 去重、`MODE_SET`）与 RP2040/bridge 路径尚未接入，
+属 P5 后续步骤。
+
 结论：
 
 - P3.5 的 D2 判据（1 MHz 下连续读 1 MB 无错）已在 F429 上满足（1 MB × 3 通过）；

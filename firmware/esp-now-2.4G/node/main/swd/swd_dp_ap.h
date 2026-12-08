@@ -10,6 +10,12 @@
 /* Line reset + JTAG-to-SWD + read IDCODE. Returns 0 and fills *idcode. */
 int swd_connect(uint32_t *idcode);
 
+/* Power up the debug domain, select AP0 and set CSW to 32-bit auto-increment.
+ * The DAP command layer calls this on DAP_Connect: some targets reject the
+ * first AP write (or lock up after it) until CDBGPWRUPREQ has been asserted
+ * and acknowledged. Idempotent; safe to call from a single task. */
+int swd_ap_init(void);
+
 /* Connect-under-reset: hold nRESET, release it and probe immediately, before
  * the target firmware can repurpose the debug pins. */
 int swd_connect_under_reset(uint32_t *idcode);

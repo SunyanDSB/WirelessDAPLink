@@ -226,8 +226,7 @@ int swd_connect_under_reset(uint32_t *idcode)
 #define DP_CTRL_PWRUP_ACK 0xA0000000u
 
 static int select_ap0(void)
-{
-    uint32_t d = 0;
+{    uint32_t d = 0;
     int rc = 0;
 
     if (!s_connected) {
@@ -281,6 +280,12 @@ static int select_ap0(void)
     }
     esp_rom_delay_us(200);
     return rc;
+}
+
+int swd_ap_init(void)
+{
+    engine_init();
+    return select_ap0();
 }
 
 static int check_errors(void)
@@ -463,6 +468,8 @@ int swd_mem_read(uint32_t addr, void *buf, size_t len)
         if (rc == 0) {
             return 0;
         }
+        ESP_LOGW(TAG, "read retry %d rc %d at 0x%08lx len %u", attempt, rc,
+                 (unsigned long)addr, (unsigned)len);
         if (attempt < 5) {
             (void)swd_connect(NULL);
         }

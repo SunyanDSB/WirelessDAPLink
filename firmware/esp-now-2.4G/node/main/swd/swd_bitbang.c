@@ -511,6 +511,52 @@ void swd_idle_clocks_high(int clocks)
     portEXIT_CRITICAL(&s_xfer_mux);
 }
 
+void swd_bitbang_write_bits(const uint8_t *data, uint32_t nbits)
+{
+    if (data == NULL || nbits == 0) {
+        return;
+    }
+    swd_bitbang_init();
+    if (!s_pins_ok) {
+        return;
+    }
+    portENTER_CRITICAL(&s_xfer_mux);
+    io_output();
+    for (uint32_t i = 0; i < nbits; i++) {
+        sw_write_bit((int)((data[i >> 3] >> (i & 7u)) & 1u));
+    }
+    swdio_write(1);
+    io_input();
+    portEXIT_CRITICAL(&s_xfer_mux);
+}
+
+void swd_bitbang_read_bits(uint8_t *data, uint32_t nbits)
+{
+    if (data == NULL || nbits == 0) {
+        return;
+    }
+    swd_bitbang_init();
+    if (!s_pins_ok) {
+        return;
+    }
+    const uint32_t bytes = (nbits + 7u) / 8u;
+    for (uint32_t i = 0; i < bytes; i++) {
+        data[i] = 0;
+    }
+    const int phase = s_sample_phase;
+    portENTER_CRITICAL(&s_xfer_mux);
+    io_input();
+    for (uint32_t i = 0; i < nbits; i++) {
+        if (sw_read_bit(phase)) {
+            data[i >> 3] |= (uint8_t)(1u << (i & 7u));
+        }
+    }
+    io_output();
+    swdio_write(1);
+    portEXIT_CRITICAL(&s_xfer_mux);
+}
+
+
 void swd_target_reset(void)
 {
     swd_bitbang_init();
