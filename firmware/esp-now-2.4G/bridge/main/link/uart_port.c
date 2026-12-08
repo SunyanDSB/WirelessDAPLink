@@ -19,6 +19,7 @@
 #define TX_STREAM 4096
 
 static StreamBufferHandle_t s_tx;
+static QueueHandle_t s_events;
 static wl_parser_t s_parser;
 static wl_frame_t s_frame;
 
@@ -26,10 +27,20 @@ static void uart_rx_task(void *arg)
 {
     (void)arg;
     uint8_t buf[512];
+    uart_event_t evt;
 
     for (;;) {
-        int n = uart_read_bytes(UART_PORT, buf, sizeof(buf),
-                                pdMS_TO_TICKS(20));
+        /* Event-driven: the old uart_read_bytes() loop only woke on its 1 ms
+         * (previously 20 ms) timeout, which showed up in every DAP round
+         * trip. */
+        if (xQueueReceive(s_events, &evt, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (evt.type != UART_DATA) {
+            continue;
+        }
+        size_t want = evt.size < sizeof(buf) ? evt.size : sizeof(buf);
+        int n = uart_read_bytes(UART_PORT, buf, (uint32_t)want, 0);
         if (n <= 0) {
             continue;
         }
@@ -49,6 +60,7 @@ static void uart_tx_task(void *arg)
         size_t n = xStreamBufferReceive(s_tx, buf, sizeof(buf),
                                         portMAX_DELAY);
         if (n > 0) {
+            ESP_LOGI("tim", "uart tx n%u", (unsigned)n);
             uart_write_bytes(UART_PORT, buf, n);
         }
     }
@@ -69,8 +81,14 @@ void uart_port_init(void)
         .source_clk = UART_SCLK_DEFAULT,
     };
 
-    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, UART_RX_BUF, 0, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, UART_RX_BUF, 0, 16,
+                                        &s_events, 0));
     ESP_ERROR_CHECK(uart_param_config(UART_PORT, &cfg));
+    /* Deliver RX data to the task as soon as a few bytes land instead of
+     * waiting for the default 120-byte FIFO threshold: DAP frames are small
+     * and the extra wait shows up directly in the round-trip time. */
+    ESP_ERROR_CHECK(uart_set_rx_full_threshold(UART_PORT, 4));
+    ESP_ERROR_CHECK(uart_set_rx_timeout(UART_PORT, 2));
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT,
                                  CONFIG_WL_UART_TX_GPIO,
                                  CONFIG_WL_UART_RX_GPIO,
@@ -102,4 +120,13 @@ int uart_port_send(const uint8_t *data, size_t len, uint32_t timeout_ms)
     }
     size_t sent = xStreamBufferSend(s_tx, data, len, pdMS_TO_TICKS(timeout_ms));
     return sent == len ? 0 : -1;
+}
+
+int uart_port_send_now(const uint8_t *data, size_t len)
+{
+    if (data == NULL || len == 0) {
+        return -1;
+    }
+    int n = uart_write_bytes(UART_PORT, data, len);
+    return n == (int)len ? 0 : -1;
 }

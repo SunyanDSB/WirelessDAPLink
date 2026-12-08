@@ -76,8 +76,7 @@ static void send_heartbeat(void)
         0x7F, /* RSSI invalid */
         0,
     };
-    (void)wmp_send(WL_TYPE_HEARTBEAT, WL_ADDR_HOST, payload, sizeof(payload));
-}
+    (void)wmp_send(WL_TYPE_HEARTBEAT, WL_ADDR_HOST, payload, sizeof(payload));}
 
 #if CONFIG_WL_BRIDGE_LOOPBACK
 static void send_scan_reports(void)

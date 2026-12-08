@@ -14,3 +14,7 @@ void uart_port_init(void);
 
 /* Queue bytes for the UART. Returns 0 on success, -1 on timeout. */
 int uart_port_send(const uint8_t *data, size_t len, uint32_t timeout_ms);
+
+/* Write straight to the UART without the TX task in between. Used for DAP
+ * responses, where a queue wake-up shows up directly in the round trip. */
+int uart_port_send_now(const uint8_t *data, size_t len);

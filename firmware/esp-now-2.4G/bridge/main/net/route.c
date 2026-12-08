@@ -187,7 +187,14 @@ void route_on_wmp(const uint8_t *frame, size_t len, const uint8_t mac[6],
 
     /* Forward the frame unchanged: SRC/DST/TYPE/SEQ stay meaningful for the
      * RP2040, which routes SERIAL_UP by SRC. */
-    if (uart_port_send(frame, len, 10) != 0) {
+    int rc;
+    if (frame[3] == WL_TYPE_DAP_DATA || frame[3] == WL_TYPE_DAP_ACK ||
+        frame[3] == WL_TYPE_DAP_CTL) {
+        rc = uart_port_send_now(frame, len);
+    } else {
+        rc = uart_port_send(frame, len, 10);
+    }
+    if (rc != 0) {
         s_host_drop++;
         ESP_LOGW(TAG, "host queue full, dropped %u bytes", (unsigned)len);
     }
