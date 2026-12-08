@@ -39,6 +39,7 @@
  * critical section once; 32 words is ~0.4 ms at 3.9 MHz and ~1.5 ms at
  * 1 MHz, short enough not to starve the other core-1 work. */
 #define READ_CHUNK_WORDS 32u
+#define WRITE_CHUNK_WORDS 32u
 
 /* Internal return codes; callers only care about 0 vs non-zero. */
 #define ERR_WAIT (-1)
@@ -403,9 +404,29 @@ static int mem_write_once(uint32_t addr, const void *buf, size_t len)
     if (rc == 0) {
         rc = swd_ap_read(AP_TAR, &d);
     }
-    for (size_t i = 0; rc == 0 && i < words; i++) {
-        esp_rom_delay_us(10);
-        rc = swd_ap_write(AP_DRW, in[i]);
+    /* AP writes are posted; a block transfer issues them back-to-back with
+     * the critical section taken once per chunk instead of once per word. */
+    const uint8_t req = req_byte(true, false, AP_DRW);
+    size_t i = 0;
+    while (rc == 0 && i < words) {
+        size_t n = words - i;
+        if (n > WRITE_CHUNK_WORDS) {
+            n = WRITE_CHUNK_WORDS;
+        }
+        size_t done = 0;
+        int ack = swd_xfer_write_block(req, &in[i], n, &done);
+        if (ack != SWD_ACK_OK) {
+            ESP_LOGW(TAG, "write failed at word %u (ack %d)",
+                     (unsigned)(i + done), ack);
+            rc = ack == SWD_ACK_WAIT ? ERR_WAIT
+                 : ack == SWD_ACK_FAULT ? ERR_FAULT
+                                        : ERR_PROTOCOL;
+            break;
+        }
+        i += n;
+        if (s_word_gap_us != 0) {
+            esp_rom_delay_us(s_word_gap_us);
+        }
     }
     if (rc == 0) {
         /* Give the AP time to finish the posted DRW write; a few idle

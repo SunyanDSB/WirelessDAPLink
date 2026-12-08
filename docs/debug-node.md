@@ -131,6 +131,7 @@ python tools\loopback.py --port COM51 --rate-kbps 8 --seconds 60
 | `swd read <addr> [len]` | 通过 AP 读内存 |
 | `swd write <addr> <val>` | 通过 AP 写内存 |
 | `swd bench <addr> [kb] [iters]` | 批量读，统计吞吐与错误 |
+| `swd wbench <addr> [kb]` | 批量写后读回校验，统计写/校验吞吐 |
 | `swd probe [req] [order]` | 原始请求抓 80 个时钟采样 |
 | `swd perf [n]` | 计时 n 次 DP 读/写传输，测单次传输耗时 |
 | `swd scan` | 扫描哪些请求字节能收到 ACK |
@@ -261,6 +262,16 @@ SWCLK/SWDIO 均为 dedicate GPIO 输出通道、块读 32 字/临界区）：
   4 MHz 档受延迟环 4 周期整数粒度影响偏低约 6%）；
 - 剩余固定开销主要是每比特一次 GPIO_IN 采样读的总线延迟；再往上需要 SPI 硬件时钟。
 
+**写路径（`swd wbench`，F103C8T6，0x20000000 写 8 KB 后读回校验）**
+
+| 设置 | 写吞吐 | 校验读吞吐 |
+|---|---|---|
+| 1 MHz | 77.6 KB/s | 73.9 KB/s |
+| 4 MHz（实测 3.75 MHz） | 239.5 KB/s | 205.0 KB/s |
+| 8 MHz（实测 7.49 MHz） | **386.2 KB/s** | 307.2 KB/s |
+
+全部 0 errors、0 waits；写路径只发数据不采样，所以比读略快。
+
 ### B4 判读码
 
 | 返回 | 含义 |
@@ -292,11 +303,12 @@ SWCLK/SWDIO 均为 dedicate GPIO 输出通道、块读 32 字/临界区）：
    目标把请求位采错，DP 进入协议错误态。把 SWDIO/SWCLK 驱动强度降到 **5 mA**
    （`swd drive 0`，现为默认）；反过来设 `drive 3`（40 mA）会 100% 失败，
    `sample 1`（下降沿后立即采样）也会 100% 失败，可作为对照实验；
-7. **GPIO 路径、时钟与块读（2026-12-08）**：SWCLK/SWDIO 都路由到 dedicate GPIO
+7. **GPIO 路径、时钟与块读写（2026-12-08）**：SWCLK/SWDIO 都路由到 dedicate GPIO
    输出通道（Xtensa `ee.wr_mask_gpio_out` 指令，无 APB 延迟）；读相位把 SWDIO
-   切到开漏并用输出 1 释放总线，写相位切回推挽；`mem_read` 改为每 32 字一个块
-   传输；node CPU 240 MHz。时钟精度 10 kHz~2 MHz ≤0.1%，实际上限约 7.49 MHz；
-   1 MHz 读约 75 KB/s、7.5 MHz 读约 323 KB/s；
+   切到开漏并用输出 1 释放总线，写相位切回推挽；`mem_read`/`mem_write` 都改为
+   每 32 字一个块传输（临界区只进一次）；node CPU 240 MHz。时钟精度
+   10 kHz~2 MHz ≤0.1%，实际上限约 7.49 MHz；1 MHz 读约 75 KB/s、7.5 MHz 读约
+   323 KB/s、写约 386 KB/s；
 8. **turnaround 固定 1**：改成 2 以上会直接失败（实测 ack 4/FAULT）；
 9. **失败重连仍保留**：`swd_mem_read/write` 仍会在失败后重新 line reset 并重试
    最多 6 次，作为兜底；正常配置下不应触发。

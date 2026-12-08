@@ -493,6 +493,7 @@ SWCLK 与 SWDIO 都路由到 dedicate GPIO 输出通道（Xtensa `ee.wr_mask_gpi
 | 时钟精度 | 10 k / 100 k / 500 k / 1 M / 2 M 实测 9996 / 99955 / 500000 / 1000000 / 1998001 Hz（≤0.1%）；4 MHz 档 3.75 MHz（整数粒度）；上限 7.49 MHz |
 | 1 MHz 1 MB | 74.9 KB/s，0 faults |
 | 7.49 MHz 1 MB × 3 | 323.2 KB/s，0 faults，校验和一致 |
+| 写吞吐（`swd wbench` 8 KB，F103C8T6） | 7.49 MHz 写 386 KB/s、校验 307 KB/s，0 errors |
 | IDCODE | 10/10 |
 | 写 + 回读 / 复位 → 读 | 通过 |
 | ESP-NOW | `state paired, bridge online, drops 0, tx_fail 0` |

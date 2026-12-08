@@ -102,6 +102,13 @@ int swd_xfer(uint8_t req, uint32_t *data, bool write);
 int swd_xfer_read_block(uint8_t req, uint32_t *values, size_t count,
                         size_t *done);
 
+/* Run `count` consecutive write transfers with the same request while
+ * holding the timing-critical section only once. WAIT responses are retried
+ * inline. Returns SWD_ACK_* or SWD_XFER_ERROR; *done is the number of
+ * completed words. */
+int swd_xfer_write_block(uint8_t req, const uint32_t *values, size_t count,
+                         size_t *done);
+
 /* WAIT responses retried inside swd_xfer_read_block() (diagnostics). */
 uint32_t swd_bitbang_block_waits(void);
 void swd_bitbang_reset_block_waits(void);

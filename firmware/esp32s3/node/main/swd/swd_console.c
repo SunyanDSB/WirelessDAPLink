@@ -75,6 +75,7 @@ static void usage(void)
            "       swd write <addr> <val>\n"
            "       swd reset\n"
            "       swd bench <addr> [kb] [iters]\n"
+           "       swd wbench <addr> [kb]\n"
            "       swd clock <hz>\n"
            "       swd clkout [hz] [sec]\n"
            "       swd ioout [hz] [sec]\n"
@@ -453,6 +454,84 @@ static int do_turnaround(int argc, char **argv)
     return 0;
 }
 
+static int do_wbench(int argc, char **argv)
+{
+    if (argc < 3) {
+        usage();
+        return 1;
+    }
+    uint32_t addr = (uint32_t)strtoul(argv[2], NULL, 0);
+    uint32_t kb = argc > 3 ? (uint32_t)strtoul(argv[3], NULL, 0) : 8u;
+    if (kb == 0 || kb > BENCH_MAX_KB) {
+        printf("kb must be 1..%u\n", (unsigned)BENCH_MAX_KB);
+        return 1;
+    }
+    if ((addr & 3u) != 0) {
+        printf("addr must be 4-byte aligned\n");
+        return 1;
+    }
+
+    uint8_t *buf = heap_caps_malloc(BENCH_CHUNK, MALLOC_CAP_8BIT);
+    uint8_t *chk = heap_caps_malloc(BENCH_CHUNK, MALLOC_CAP_8BIT);
+    if (buf == NULL || chk == NULL) {
+        printf("out of memory\n");
+        free(buf);
+        free(chk);
+        return 1;
+    }
+
+    size_t total = (size_t)kb * 1024u;
+    swd_reset_ack_stats();
+    swd_bitbang_reset_block_waits();
+
+    int64_t t0 = esp_timer_get_time();
+    uint32_t errors = 0;
+    size_t off = 0;
+    while (off < total && errors == 0) {
+        size_t n = total - off < BENCH_CHUNK ? total - off : BENCH_CHUNK;
+        for (size_t i = 0; i < n; i++) {
+            buf[i] = (uint8_t)((off + i) * 7u + 0x5Au);
+        }
+        if (swd_mem_write(addr + (uint32_t)off, buf, n) != 0) {
+            errors++;
+            break;
+        }
+        off += n;
+    }
+    int64_t t_write = esp_timer_get_time() - t0;
+
+    t0 = esp_timer_get_time();
+    off = 0;
+    while (off < total && errors == 0) {
+        size_t n = total - off < BENCH_CHUNK ? total - off : BENCH_CHUNK;
+        if (swd_mem_read(addr + (uint32_t)off, chk, n) != 0) {
+            errors++;
+            break;
+        }
+        for (size_t i = 0; i < n; i++) {
+            if (chk[i] != (uint8_t)((off + i) * 7u + 0x5Au)) {
+                errors++;
+                break;
+            }
+        }
+        off += n;
+    }
+    int64_t t_read = esp_timer_get_time() - t0;
+
+    double kbytes = (double)total / 1024.0;
+    double wr = t_write > 0 ? kbytes / ((double)t_write / 1e6) : 0.0;
+    double rd = t_read > 0 ? kbytes / ((double)t_read / 1e6) : 0.0;
+    printf("write+verify %lu KB: write %ld ms (%.1f KB/s), verify %ld ms "
+           "(%.1f KB/s), errors %lu, waits %lu, blk_waits %lu\n",
+           (unsigned long)kb, (long)(t_write / 1000), wr,
+           (long)(t_read / 1000), rd, (unsigned long)errors,
+           (unsigned long)swd_wait_count(),
+           (unsigned long)swd_bitbang_block_waits());
+    free(buf);
+    free(chk);
+    return errors == 0 ? 0 : 1;
+}
+
 static int do_nrst(int argc, char **argv)
 {
     if (argc > 2) {
@@ -733,6 +812,9 @@ static int do_swd(int argc, char **argv)
     }
     if (strcmp(argv[1], "bench") == 0) {
         return run_on_worker(do_bench, argc, argv);
+    }
+    if (strcmp(argv[1], "wbench") == 0) {
+        return run_on_worker(do_wbench, argc, argv);
     }
     if (strcmp(argv[1], "clock") == 0) {
         return run_on_worker(do_clock, argc, argv);

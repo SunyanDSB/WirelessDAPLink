@@ -738,6 +738,43 @@ int swd_xfer_read_block(uint8_t req, uint32_t *values, size_t count,
     return rc;
 }
 
+int swd_xfer_write_block(uint8_t req, const uint32_t *values, size_t count,
+                         size_t *done)
+{
+    if (done != NULL) {
+        *done = 0;
+    }
+    if (!s_pins_ok || values == NULL || count == 0) {
+        return s_pins_ok ? SWD_ACK_OK : SWD_XFER_ERROR;
+    }
+
+    size_t i = 0;
+    int rc = SWD_ACK_OK;
+    portENTER_CRITICAL(&s_xfer_mux);
+    for (; i < count; i++) {
+        uint32_t value = values[i];
+        int ack = SWD_XFER_ERROR;
+        for (uint32_t t = 0; t <= BLOCK_WAIT_RETRIES; t++) {
+            ack = swd_xfer_locked(req, &value, true);
+            if (ack != SWD_ACK_WAIT) {
+                break;
+            }
+            s_block_waits++;
+            esp_rom_delay_us(BLOCK_WAIT_DELAY_US);
+        }
+        if (ack != SWD_ACK_OK) {
+            rc = ack;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_xfer_mux);
+
+    if (done != NULL) {
+        *done = i;
+    }
+    return rc;
+}
+
 uint32_t swd_last_ack(void)
 {
     return s_last_ack;
