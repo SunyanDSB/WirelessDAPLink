@@ -2,7 +2,7 @@ menu "WirelessDAPLink bridge"
 
     config WL_UART_BAUD
         int "WMP UART baud rate"
-        default 3000000
+        default 5000000
 
     config WL_UART_FLOW
         bool "WMP UART hardware flow control (CTS/RTS)"

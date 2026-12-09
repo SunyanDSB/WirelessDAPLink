@@ -7,10 +7,12 @@ SWDIO/SWCLK and the console reachable over UART.
 
 Checks:
   1. ID_DAP_Info (capabilities, packet count/size),
-  2. DAP_Connect + DP IDCODE read through DAP_Transfer,
-  3. AP CSW/TAR setup and DAP_TransferBlock read of the flash vector table,
-  4. SRAM write + readback through DAP_TransferBlock,
-  5. unsupported command answers 0xFF.
+  2. DAP_Connect and the host-style debug power-up: poll CTRL/STAT for
+     CDBGPWRUPACK and write SELECT=0 before the first AP access,
+  3. DP IDCODE read through DAP_Transfer,
+  4. AP CSW/TAR setup and DAP_TransferBlock reads (flash and SRAM),
+  5. SRAM write + readback, match, Info strings, SWJ commands,
+  6. unsupported command answers 0xFF.
 
 Usage:
     python tests/usb/test_p5_dap_node.py --port /dev/ttyUSB0
@@ -159,6 +161,30 @@ def main():
         rsp = console.run("swd dap 05 00 01 00 00 00 00 50")
         check("dp power-up", rsp[:3] == bytes([0x05, 0x01, 0x01]),
               hex_bytes(rsp))
+
+        # A line reset does not clear a sticky DP error on this target, and the
+        # first AP access then fails with ack7 (the intermittent AP write
+        # timeout). Clear it with ABORT, then confirm the power-up and select
+        # AP0 before the first AP access, as real hosts do.
+        rsp = console.run("swd dap 05 00 01 00 1e 00 00 00")
+        check("dp abort clear", rsp == bytes([0x05, 0x01, 0x01]),
+              hex_bytes(rsp))
+
+        # Poll CTRL/STAT for CDBGPWRUPACK.
+        ctrl = None
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            rsp = console.run("swd dap 05 00 01 06")
+            if len(rsp) == 7 and rsp[0] == 0x05 and rsp[2] == 0x01:
+                ctrl = int.from_bytes(rsp[3:7], "little")
+                if ctrl & (1 << 29):  # CDBGPWRUPACK
+                    break
+            time.sleep(0.01)
+        check("dp power ack", ctrl is not None and (ctrl & (1 << 29)) != 0,
+              "CTRL 0x%08X" % (ctrl or 0))
+
+        rsp = console.run("swd dap 05 00 01 08 00 00 00 00")
+        check("select ap0", rsp == bytes([0x05, 0x01, 0x01]), hex_bytes(rsp))
 
         # DP IDCODE: request 0x02 (RnW, A=0).
         rsp = console.run("swd dap 05 00 01 02")

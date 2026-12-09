@@ -52,7 +52,7 @@ USB 仍是唯一与 PC 相连的接口；P2 起固件通过 UART1 连接无线�
 | 自动下载 | 任意 CDC 按 1200 baud 打开 → 复位进 BOOTSEL |
 | 配置口 | `GET_INFO` / `ACK`；P2 追加 `SCAN_START` / `BIND` / `UNBIND` 转发 |
 | 通道口 | P2 起转发为 WMP `SERIAL_DOWN`，`SERIAL_UP` 写回对应通道；没有模块时不回环 |
-| WMP 链路 | UART1：TX GPIO4、RX GPIO5、CTS GPIO6、RTS GPIO7，3 Mbit/s，硬件流控默认开 |
+| WMP 链路 | UART1：TX GPIO4、RX GPIO5、CTS GPIO6、RTS GPIO7，5 Mbit/s，硬件流控默认开 |
 
 > 1200 baud 是复位触发条件，不是通信波特率。日志口用任意波特率打开都能看日志；
 > 不要在日志口上以 1200 baud 连接，否则设备会立刻重启进 BOOTSEL。
@@ -184,7 +184,7 @@ python tests/usb/test_wmp_throughput.py --rate-kbps 24 --seconds 10
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `WL_WMP_USB_UART_ADAPTER` | `0` | `0` = 真实 bridge（3 Mbit/s、CTS/RTS）；`1` = USB-UART 适配器（921600、无流控） |
+| `WL_WMP_USB_UART_ADAPTER` | `0` | `0` = 真实 bridge（5 Mbit/s、CTS/RTS）；`1` = USB-UART 适配器（921600、无流控） |
 | `WL_WMP_BAUD` | 由上一项派生 | WMP UART 波特率 |
 | `WL_WMP_FLOW` | 由上一项派生 | 硬件流控开关 |
 | `WL_WMP_UART_TX_PIN` | `4` | UART1 TX |
@@ -247,7 +247,7 @@ idf.py -B /home/dai/build/wl_bridge -p /dev/ttyUSB0 flash
 
 | 项 | 内容 |
 |---|---|
-| UART1 | TX GPIO17、RX GPIO18、RTS GPIO16、CTS GPIO15，3 Mbit/s |
+| UART1 | TX GPIO17、RX GPIO18、RTS GPIO16、CTS GPIO15，5 Mbit/s |
 | 流控 | `CONFIG_WL_UART_FLOW` 默认 y；对端没接 CTS 时关闭 |
 | 握手 | 上电每秒发 HELLO，收到 RP2040 HELLO 后每秒发 HEARTBEAT |
 | 无线 | `CONFIG_WL_RADIO_CHANNEL` 默认 6；ESP-NOW v2，最多 5 个加密 peer |
@@ -675,6 +675,22 @@ bridge 的存活判定在 DAP 会话期间放宽：DAP 突发流量会挤占节�
 修复块读对齐后再复测一次（默认 4 MHz）：Program 19.69 s（52.0 KB/s），擦除
 18.37 s，总 45.5 s；pyOCD 块读回整个 1 MB 与镜像逐字一致（此前只能靠节点引擎
 抽样校验）。
+
+**5 Mbit UART 实验（2026-12-09）**
+
+两端 UART 从 3 Mbit/s 提到 5 Mbit/s（仍开 CTS/RTS）后复测：
+
+| 项 | 3 Mbit/s | 5 Mbit/s |
+|---|---|---|
+| 读 256 KB | 95–100 KB/s | 100–107 KB/s |
+| 1 MB Program | 18.9–21.8 s（47–54 KB/s） | 18.97 s（54.0 KB/s） |
+| 1 MB 擦除 / 总时长 | 18.4–25.7 s / 45.5–52.1 s | 18.24 s / 44.6 s |
+
+收益约 5–7%，落在波动范围内。每包时间戳测量表明：RP2040 收包到发出约 20 µs、
+节点执行 0.1–0.5 ms、bridge 转发约 0.2 ms，而 pyOCD 的块读实际是「发一包等一
+包」，单包往返约 2.2–2.7 ms；UART 在 3 Mbit 时占其中约 1.8 ms，但提到 5 Mbit
+后总往返只小幅下降，说明剩余主要开销在主机发包节奏与 ESP-NOW 每帧延迟，而不是
+串口本身。
 
 结论：
 

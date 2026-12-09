@@ -29,7 +29,7 @@ UART1 与 bridge 的连接（以 [config.h](../firmware/rp2040/src/config.h) 为
 
 | 值 | 用途 | 参数 |
 |---|---|---|
-| `0` | 真实 bridge | 3 Mbit/s + 硬件流控 |
+| `0` | 真实 bridge | 5 Mbit/s + 硬件流控 |
 | `1` | USB-UART 适配器 / 假模块 | 921600，无流控 |
 
 ---
@@ -117,7 +117,7 @@ link module up: ...
 
 ### 第 3 步：真实 bridge 联调
 
-前提：`WL_WMP_USB_UART_ADAPTER=0`（3 Mbit + 流控），CTS/RTS 交叉接好。
+前提：`WL_WMP_USB_UART_ADAPTER=0`（5 Mbit + 流控），CTS/RTS 交叉接好。
 
 ```powershell
 python tests\usb\test_p2_link.py --no-fake

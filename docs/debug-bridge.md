@@ -10,7 +10,7 @@
 
 | 接口 | 说明 |
 |---|---|
-| UART1 | 与 RP2040 相连的 WMP 承载，3 Mbit/s + 硬件流控 |
+| UART1 | 与 RP2040 相连的 WMP 承载，5 Mbit/s + 硬件流控 |
 | ESP-NOW 2.4 GHz | 与 node 通信 |
 | UART0 控制台 | 115200，经板载 CH341 枚举为 Windows/WSL 串口 |
 | USB Serial/JTAG | 仅调试/烧录，不参与业务 |

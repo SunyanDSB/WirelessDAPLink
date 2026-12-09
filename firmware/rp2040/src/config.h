@@ -27,7 +27,7 @@
 #define WL_WMP_BAUD 921600
 #define WL_WMP_FLOW 0
 #else
-#define WL_WMP_BAUD 3000000
+#define WL_WMP_BAUD 5000000
 #define WL_WMP_FLOW 1
 #endif
 
