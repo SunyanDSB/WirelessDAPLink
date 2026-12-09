@@ -6,6 +6,7 @@
 | ID | 标题 | 状态 | 影响阶段 |
 |---|---|---|---|
 | ISSUE-001 | bridge 多节点发送调度 | 未解决（已回退为直发） | P4 / P5 |
+| ISSUE-002 | Keil 经无线 DAP(v2) 擦除失败 | 未解决（探针侧已排除） | P5 |
 
 ---
 
@@ -103,3 +104,54 @@
 
 在 1~2 个节点、每路 ≤8 KB/s 的场景下直发模型够用且不丢数据，暂不重做。
 等节点数量增加或 P5 需要 DAP 抢占时，按第 6 节要求重新实现并重新打开本条。
+
+---
+
+## ISSUE-002：Keil 经无线 DAP(v2) 擦除失败
+
+- **首次记录**：2026-12-09
+- **状态**：未解决。探针侧已用 Keil 自己的 FLM 独立验证可执行、可擦除，pyOCD 全流程正常。
+- **影响**：µVision 无法通过无线探针烧录，日常烧录需改用 pyOCD。
+- **相关代码**：`firmware/esp-now-2.4G/node/main/dap/dap_cmd.c`
+- **相关文档**：`docs/bringup.md` 调试验收一节
+
+### 1. 现象
+
+µVision（5.24a 与 5.43.1 均复现）选择无线探针后烧录失败：
+
+- `Erase Failed!` / `Full Chip Erase Failed!`（F103C8 与 F429IGT6 相同）；
+- 偶发 `RDDI-DAP Error: Target DLL has been cancelled`；
+- 目标选择、SWD 连接、器件包（STM32F1xx_DFP / STM32F4xx_DFP 3.1.1）均正常。
+
+### 2. 证据
+
+| 观测 | 结果 |
+|---|---|
+| 算法镜像 | 目标 SRAM 内容与 FLM 文件逐字节一致（296 B 比对 0 差异） |
+| 寄存器设置 | Keil 通过 AP bank1 的 BD0/BD1/BD2（DHCSR/DCRSR/DCRDR）写入 R0–R3、R9、SP、LR、PC、xPSR |
+| 算法调用 | **只调用 `Init`，随后直接调用 `UnInit`**；F103：0x20000039 / 0x2000006B；F429：0x20000055 / 0x20000087（由 FLM 反汇编符号确认） |
+| 擦除函数 | `EraseChip` / `EraseSector` / `ProgramPage` **从未被调用**（两种擦除模式、菜单擦除均相同） |
+| 返回值 | Keil 读回 `Init` 的 R0 = 0（成功） |
+| 传输错误 | 全程 0 次 transfer 失败 |
+| 独立复现 | 用同一份 FLM 按 AN334 流程直接执行：`Init` 返回 0，`EraseSector` 返回 0 且真实擦除了页 |
+| pyOCD | F103 与 F429 的擦除/编程/校验全部正常（1 MHz 与 6 MHz） |
+
+### 3. 根因分析
+
+Keil 在「Init 成功」与「调用擦除」之间自行放弃，该决策依据不体现在 DAP 报文上。
+排查过程中修正的探针侧缺陷（状态映射、match posted 语义、match mask、陈旧读排空、
+banked 读链式）把失败点从 `RDDI-DAP Error` 推进到「Init 后直接 UnInit」，但未能闭环。
+
+缺少可用的对照：本机唯一的真实 DAPLink 为 v1(HID) 固件，其 mbed 复合驱动在 Windows 11
+上 `DriverEntry` 失败（problem 0xc0e90002），无法做参考报文比对。
+
+### 4. 临时处置
+
+- 烧录统一使用 pyOCD（`pyocd flash --target <part>`）；
+- Keil 仅用于编译与代码浏览。
+
+### 5. 下一步
+
+1. 用一台能正常工作的 CMSIS-DAP v2 探针抓取 Keil 的报文，与无线探针逐字节对照；
+2. 或安装 USBPcap 做 USB 层抓包，确认 Keil 读取的每个响应；
+3. 若两者都不可得，评估在 v1（HID）通道上实现 CMSIS-DAP 兼容接口。

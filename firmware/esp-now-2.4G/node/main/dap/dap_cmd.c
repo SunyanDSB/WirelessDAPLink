@@ -12,6 +12,7 @@
 #include "wl_wmp.h"
 
 /* CMSIS-DAP command IDs. */
+static const char *TAG = "dap";
 #define DAP_ID_INFO 0x00u
 #define DAP_ID_HOST_STATUS 0x01u
 #define DAP_ID_CONNECT 0x02u
@@ -51,18 +52,26 @@
 #define AP_ADDR_TAR 0x04u
 #define AP_ADDR_DRW 0x0Cu
 
+/* Highest SWD clock the bitbang engine is validated at through the DAP path;
+ * higher host requests are clamped instead of failing mid-transfer. */
+#define DAP_MAX_CLOCK_HZ 6000000u
+
 /* DP register addresses. */
 #define DP_ADDR_ABORT 0x00u
 #define DP_ADDR_RDBUFF 0x0Cu
 
 static uint32_t s_match_retries;
 static uint32_t s_wait_retries = 100u;
+/* Match mask set by a write carrying the MATCH_MASK bit; 0xFFFFFFFF means
+ * an exact compare. */
+static uint32_t s_match_mask = 0xFFFFFFFFu;
 
 /* Session default when the host does not send SWJ_Clock; a host value always
  * wins. 6 MHz is verified over the wireless path (1 MB flash runs + readback). */
 #define DAP_DEFAULT_CLOCK_HZ 6000000u
 static bool s_clock_set;
 static uint32_t s_tar;
+static uint8_t s_apbanksel; /* SELECT.APBANKSEL, needed to decode AP offsets */
 static bool s_tar_valid;
 
 static const char s_vendor[] = "WirelessDAPLink";
@@ -142,7 +151,9 @@ static size_t dap_info(const uint8_t *req, size_t req_len, uint8_t *rsp,
     case DAP_INFO_CAPABILITIES:
         rsp[0] = DAP_ID_INFO;
         rsp[1] = 1;
-        rsp[2] = DAP_CAP_SWD;
+        /* SWD plus Atomic Commands, like DAPLink advertises. Hosts size their
+         * command batching from this bit. */
+        rsp[2] = (uint8_t)(DAP_CAP_SWD | 0x10u);
         return 3;
     case DAP_INFO_PACKET_COUNT:
         rsp[0] = DAP_ID_INFO;
@@ -187,6 +198,8 @@ static size_t dap_connect(const uint8_t *req, size_t req_len, uint8_t *rsp)
     if (!s_clock_set) {
         swd_set_clock_hz(DAP_DEFAULT_CLOCK_HZ);
     }
+    s_match_mask = 0xFFFFFFFFu;
+    s_apbanksel = 0;
     if (swd_connect(NULL) == 0) {
         /* Port selection only, like the CMSIS-DAP reference: the host powers
          * up the debug domain and sets CSW/TAR itself. */
@@ -220,14 +233,16 @@ static size_t dap_transfer_configure(const uint8_t *req, size_t req_len,
     return 2;
 }
 
+/* Map the SWD engine result (SWD_ACK_OK/WAIT/FAULT, SWD_XFER_ERROR) to the
+ * CMSIS-DAP transfer status byte. */
 static uint8_t xfer_status(int rc)
 {
     switch (rc) {
-    case 0:
+    case SWD_ACK_OK:
         return DAP_TRANSFER_OK;
-    case -1:
+    case SWD_ACK_WAIT:
         return DAP_TRANSFER_WAIT;
-    case -3:
+    case SWD_ACK_FAULT:
         return DAP_TRANSFER_FAULT;
     default:
         return DAP_TRANSFER_ERROR;
@@ -337,9 +352,11 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
         bool ap = (r & 0x01u) != 0;
         bool rnw = (r & 0x02u) != 0;
         bool match = rnw && (r & 0x10u) != 0;
-        bool match_mask = match && (r & 0x20u) != 0;
+        /* A write with the MATCH_MASK bit supplies the mask used by later
+         * match reads; it does not touch the target (CMSIS-DAP reference
+         * semantics, DAP.c "Write match mask"). */
+        bool mask_write = !rnw && (r & 0x20u) != 0;
         uint32_t value = 0;
-        uint32_t mask = 0xFFFFFFFFu;
 
         if (!rnw || match) {
             if (in + 4u > req_len) {
@@ -348,12 +365,11 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
             value = wl_get_u32le(req + in);
             in += 4;
         }
-        if (match_mask) {
-            if (in + 4u > req_len) {
-                break;
-            }
-            mask = wl_get_u32le(req + in);
-            in += 4;
+
+        if (mask_write) {
+            s_match_mask = value;
+            done++;
+            continue;
         }
 
         size_t need = rnw ? (match ? 1u : 4u) : 0u;
@@ -377,6 +393,27 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
                  * of a run is fetched with RDBUFF instead of starting yet
                  * another read, so TAR advances exactly once per requested
                  * word and the next packet continues at the right address. */
+                /* Banked data registers (BD0..BD3, APBANKSEL = 1) chain one
+                 * access behind like DRW but are read here without the RDBUFF
+                 * handshake: issue the read twice and keep the second value,
+                 * otherwise the previous register's data is returned. */
+                if (s_apbanksel == 1u) {
+                    uint32_t skip = 0;
+
+                    rc = raw_xfer(r, &skip, false);
+                    if (rc == 0) {
+                        rc = raw_xfer(r, &rd, false);
+                    }
+                    if (rc != 0) {
+                        status = xfer_status(rc);
+                        break;
+                    }
+                    wl_put_u32le(rsp + out, rd);
+                    out += 4;
+                    done++;
+                    continue;
+                }
+
                 bool next_ap_read = false;
 
                 if (i + 1u < want && in < req_len) {
@@ -388,6 +425,10 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
                 if (!post_read) {
                     uint32_t d = 0;
 
+                    /* Drop any value the AP still holds from an earlier run
+                     * (another host, another transfer) before starting this
+                     * one; otherwise RDBUFF would hand back stale data. */
+                    (void)raw_xfer(0x0Eu, &d, false);
                     rc = raw_xfer(r, &d, false); /* post */
                     if (rc != 0) {
                         status = xfer_status(rc);
@@ -420,21 +461,25 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
                 post_read = false;
             }
             rc = 0;
-            for (uint32_t t = 0; t <= s_match_retries; t++) {
+            if (ap) {
                 uint32_t d = 0;
 
-                if (ap) {
-                    rc = raw_xfer(r, &d, false); /* post */
-                    if (rc != 0) {
-                        break;
-                    }
+                /* Post one read before polling. Every later AP read returns
+                 * the value the previous access fetched and posts the next, so
+                 * TAR advances exactly once per poll (CMSIS-DAP reference
+                 * semantics). Posting inside the loop made TAR run ahead and
+                 * match polling could never settle. */
+                rc = raw_xfer(r, &d, false);
+                if (rc == 0) {
                     post_read = true;
                 }
+            }
+            for (uint32_t t = 0; rc == 0 && t <= s_match_retries; t++) {
                 rc = raw_xfer(r, &rd, false);
                 if (rc != 0) {
                     break;
                 }
-                hit = (rd & mask) == (value & mask);
+                hit = (rd & s_match_mask) == (value & s_match_mask);
                 if (hit) {
                     break;
                 }
@@ -457,11 +502,15 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
             rd_buff_flush();
             post_read = false;
         }
-        rc = ap ? ap_reg_write(r, value) : raw_xfer(r, &value, true);        if (rc != 0) {
+        rc = ap ? ap_reg_write(r, value) : raw_xfer(r, &value, true);
+        if (rc == 0 && !ap && (r & 0x0Cu) == 0x08u) {
+            s_apbanksel = (uint8_t)((value >> 4) & 0x0Fu);
+        }
+        if (rc != 0) {
             status = xfer_status(rc);
             break;
         }
-        if (ap && (r & 0x0Cu) == 0x04u) {
+        if (ap && (r & 0x0Cu) == 0x04u && s_apbanksel == 0u) {
             s_tar = value;
             s_tar_valid = true;
         }
@@ -470,6 +519,11 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
 
     if (post_read) {
         rd_buff_flush();
+    }
+
+    if (status != DAP_TRANSFER_OK) {
+        ESP_LOGW(TAG, "transfer fail %u/%u status %02x", (unsigned)done,
+                 (unsigned)want, (unsigned)status);
     }
 
     rsp[1] = done;
@@ -546,6 +600,10 @@ static size_t dap_transfer_block(const uint8_t *req, size_t req_len,
 
         wl_put_u16le(rsp + 1, (uint16_t)done);
         rsp[3] = rc == 0 ? DAP_TRANSFER_OK : xfer_status(rc);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "block read fail r=%02x cnt=%u done=%u rc=%d",
+                     (unsigned)r, (unsigned)count, (unsigned)done, rc);
+        }
         return rc == 0 ? 4u + words * 4u : 4u;
     }
 
@@ -580,6 +638,10 @@ static size_t dap_transfer_block(const uint8_t *req, size_t req_len,
 
     wl_put_u16le(rsp + 1, (uint16_t)done);
     rsp[3] = rc == 0 ? DAP_TRANSFER_OK : xfer_status(rc);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "block write fail r=%02x cnt=%u done=%u rc=%d",
+                 (unsigned)r, (unsigned)count, (unsigned)done, rc);
+    }
     return 4;
 }
 
@@ -651,7 +713,17 @@ static size_t dap_swj_clock(const uint8_t *req, size_t req_len, uint8_t *rsp)
     if (req_len < 5u) {
         return 0;
     }
-    swd_set_clock_hz(wl_get_u32le(req + 1));
+    uint32_t clock_hz = wl_get_u32le(req + 1);
+    /* The bitbang engine is validated at 6 MHz through the DAP path (about
+     * 7.5 MHz standalone). Hosts such as Keil request 10 MHz by default; run
+     * at the validated rate instead of failing. */
+    if (clock_hz > DAP_MAX_CLOCK_HZ) {
+        ESP_LOGW(TAG, "host clock %lu Hz clamped to %lu Hz",
+                 (unsigned long)clock_hz, (unsigned long)DAP_MAX_CLOCK_HZ);
+        clock_hz = DAP_MAX_CLOCK_HZ;
+    }
+    swd_set_clock_hz(clock_hz);
+    ESP_LOGI(TAG, "host clock %lu Hz", (unsigned long)clock_hz);
     s_clock_set = true;
     rsp[0] = DAP_ID_SWJ_CLOCK;
     rsp[1] = 0;
@@ -739,7 +811,39 @@ size_t dap_cmd_execute(const uint8_t *req, size_t req_len, uint8_t *rsp,
         return 0;
     }
 
+
     switch (req[0]) {
+    case 0x7Fu: { /* DAP_ExecuteCommands: run sub-commands atomically. */
+        if (req_len < 2u) {
+            return 0;
+        }
+        uint8_t count = req[1];
+        size_t in = 2;
+        size_t out = 2;
+        uint8_t done = 0;
+
+        rsp[0] = 0x7Fu;
+        rsp[1] = 0;
+        while (done < count && in + 2u <= req_len) {
+            uint8_t cmd = req[in];
+            uint8_t len = req[in + 1u];
+            if (in + 2u + len > req_len || out + 2u > rsp_max) {
+                break;
+            }
+            size_t n = dap_cmd_execute(req + in + 2u, len, rsp + out + 2u,
+                                       rsp_max - out - 2u);
+            if (n == 0) {
+                break;
+            }
+            rsp[out] = cmd;
+            rsp[out + 1u] = (uint8_t)n;
+            out += 2u + n;
+            in += 2u + len;
+            done++;
+        }
+        rsp[1] = done;
+        return out;
+    }
     case DAP_ID_INFO:
         return dap_info(req, req_len, rsp, rsp_max);
     case DAP_ID_HOST_STATUS:
