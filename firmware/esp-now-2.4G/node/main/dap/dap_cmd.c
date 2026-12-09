@@ -59,8 +59,8 @@ static uint32_t s_match_retries;
 static uint32_t s_wait_retries = 100u;
 
 /* Session default when the host does not send SWJ_Clock; a host value always
- * wins. 4 MHz is verified stable over the wireless path (1 MB flash runs). */
-#define DAP_DEFAULT_CLOCK_HZ 4000000u
+ * wins. 6 MHz is verified over the wireless path (1 MB flash runs + readback). */
+#define DAP_DEFAULT_CLOCK_HZ 6000000u
 static bool s_clock_set;
 static uint32_t s_tar;
 static bool s_tar_valid;
