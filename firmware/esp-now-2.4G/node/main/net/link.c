@@ -26,7 +26,8 @@
 #define MODE_PAUSED 1u
 #define MODE_DAP 2u
 
-#define DAP_QUEUE_DEPTH 4u
+#define DAP_QUEUE_DEPTH 16u
+#define DAP_WINDOW 8u
 
 /* One DAP request handed from the ESP-NOW callback to the DAP worker. */
 typedef struct {
@@ -49,12 +50,24 @@ static uint8_t s_mode;
  * cache; the callback only enqueues). */
 static QueueHandle_t s_dap_q;
 static uint8_t s_dap_session;
-static uint8_t s_dap_subseq;
-static bool s_dap_have_last;
-static uint8_t s_dap_cache[3 + WL_DAP_PACKET_MAX];
-static uint16_t s_dap_cache_len;
+static bool s_dap_session_valid;
+static uint8_t s_dap_expected;
 static volatile bool s_dap_reset;
 static uint8_t s_dap_tx_seq;
+
+typedef struct {
+    bool valid;
+    uint8_t subseq;
+    uint8_t payload[3 + WL_DAP_PACKET_MAX];
+    uint16_t len;
+} dap_cache_t;
+
+/* Responses of the last DAP_WINDOW subseqs, for retransmits. */
+static dap_cache_t s_dap_cache[DAP_WINDOW];
+
+/* Requests that arrived ahead of their turn. */
+static dap_req_t s_dap_pending[DAP_WINDOW];
+static bool s_dap_pending_used[DAP_WINDOW];
 
 static uint32_t now_ms(void)
 {
@@ -72,14 +85,75 @@ static void send_dap_response(const uint8_t *payload, uint16_t len)
     }
 }
 
+static void dap_reset_cache(void)
+{
+    memset(s_dap_cache, 0, sizeof(s_dap_cache));
+    memset(s_dap_pending_used, 0, sizeof(s_dap_pending_used));
+    s_dap_expected = 0;
+}
+
+static dap_cache_t *dap_cache_find(uint8_t subseq)
+{
+    dap_cache_t *c = &s_dap_cache[subseq % DAP_WINDOW];
+
+    return (c->valid && c->subseq == subseq) ? c : NULL;
+}
+
+static int dap_pending_find(uint8_t subseq)
+{
+    for (int i = 0; i < (int)DAP_WINDOW; i++) {
+        if (s_dap_pending_used[i] && s_dap_pending[i].subseq == subseq) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* True when subseq lies ahead of the next one to execute, inside the window. */
+static bool dap_is_ahead(uint8_t subseq)
+{
+    uint8_t d = (uint8_t)(subseq - s_dap_expected);
+
+    return d > 0 && d < (uint8_t)DAP_WINDOW;
+}
+
+static void dap_process(const dap_req_t *req)
+{
+    uint8_t rsp[DAP_RSP_MAX];
+    uint8_t payload[3 + WL_DAP_PACKET_MAX];
+
+    size_t rlen = dap_cmd_execute(req->data, req->len, rsp, sizeof(rsp));
+    payload[0] = req->session;
+    payload[1] = req->subseq;
+    payload[2] = req->flags;
+    if (rlen > 0) {
+        memcpy(payload + 3, rsp, rlen);
+    }
+    uint16_t plen = (uint16_t)(3u + rlen);
+    if (plen > sizeof(payload)) {
+        plen = sizeof(payload);
+    }
+
+    dap_cache_t *c = &s_dap_cache[req->subseq % DAP_WINDOW];
+    c->valid = true;
+    c->subseq = req->subseq;
+    c->len = plen;
+    memcpy(c->payload, payload, plen);
+
+    send_dap_response(payload, plen);
+    s_dap_expected = wl_dap_seq_next(req->subseq);
+    ESP_LOGD(TAG, "dap rsp s%u n%u len%u", (unsigned)req->session,
+             (unsigned)req->subseq, (unsigned)rlen);
+}
+
 /* DAP packets are executed on core1: the SWD engine's dedicated GPIO
- * channels live there, and the ESP-NOW callback must not block. */
+ * channels live there, and the ESP-NOW callback must not block. Requests are
+ * executed in subseq order; responses are cached so a retransmit never runs
+ * the same command twice. */
 static void dap_worker(void *arg)
 {
     (void)arg;
     dap_req_t req;
-    uint8_t rsp[DAP_RSP_MAX];
-    uint8_t payload[3 + WL_DAP_PACKET_MAX];
 
     for (;;) {
         if (xQueueReceive(s_dap_q, &req, portMAX_DELAY) != pdTRUE) {
@@ -88,34 +162,60 @@ static void dap_worker(void *arg)
 
         if (s_dap_reset) {
             dap_cmd_reset();
-            s_dap_have_last = false;
+            s_dap_session_valid = false;
             s_dap_reset = false;
         }
 
-        if (s_dap_have_last && req.session == s_dap_session &&
-            req.subseq == s_dap_subseq) {
+        if (!s_dap_session_valid || req.session != s_dap_session) {
+            s_dap_session = req.session;
+            s_dap_session_valid = true;
+            dap_reset_cache(); /* RP2040 starts every session at subseq 0 */
+        }
+
+        dap_cache_t *cached = dap_cache_find(req.subseq);
+        if (cached != NULL) {
             /* Retransmit: resend the cached response, never execute twice. */
-            send_dap_response(s_dap_cache, s_dap_cache_len);
+            send_dap_response(cached->payload, cached->len);
             continue;
         }
 
-        size_t rlen = dap_cmd_execute(req.data, req.len, rsp, sizeof(rsp));
-        payload[0] = req.session;
-        payload[1] = req.subseq;
-        payload[2] = req.flags;
-        if (rlen > 0) {
-            memcpy(payload + 3, rsp, rlen);
+        if (req.subseq == s_dap_expected) {
+            dap_process(&req);
+            /* Drain requests that arrived ahead of their turn. */
+            for (;;) {
+                int idx = dap_pending_find(s_dap_expected);
+
+                if (idx < 0) {
+                    break;
+                }
+                dap_req_t pend = s_dap_pending[idx];
+                s_dap_pending_used[idx] = false;
+                dap_process(&pend);
+            }
+            continue;
         }
-        s_dap_session = req.session;
-        s_dap_subseq = req.subseq;
-        s_dap_have_last = true;
-        s_dap_cache_len = (uint16_t)(3u + rlen);
-        if (s_dap_cache_len <= sizeof(s_dap_cache)) {
-            memcpy(s_dap_cache, payload, s_dap_cache_len);
+
+        if (dap_is_ahead(req.subseq)) {
+            int slot = dap_pending_find(req.subseq);
+
+            if (slot < 0) {
+                for (int i = 0; i < (int)DAP_WINDOW; i++) {
+                    if (!s_dap_pending_used[i]) {
+                        slot = i;
+                        break;
+                    }
+                }
+            }
+            if (slot >= 0) {
+                s_dap_pending[slot] = req;
+                s_dap_pending_used[slot] = true;
+            }
+            continue;
         }
-        send_dap_response(payload, (uint16_t)(3u + rlen));
-        ESP_LOGD(TAG, "dap rsp s%u n%u len%u", (unsigned)req.session,
-                 (unsigned)req.subseq, (unsigned)rlen);
+
+        ESP_LOGW(TAG, "dap drop s%u n%u (expected %u)",
+                 (unsigned)req.session, (unsigned)req.subseq,
+                 (unsigned)s_dap_expected);
     }
 }
 

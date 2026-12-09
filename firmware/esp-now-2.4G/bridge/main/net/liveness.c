@@ -88,6 +88,13 @@ static void liveness_task(void *arg)
             if ((uint32_t)(now - node->last_seen_ms) <= WL_NODE_OFFLINE_MS) {
                 continue;
             }
+            /* Heavy DAP traffic can starve heartbeats for a moment; the DAP
+             * exchange itself proves the node is alive, so do not drop the
+             * session on a missed heartbeat window. */
+            if (dap_route_node_active(node_id)) {
+                node->last_seen_ms = now;
+                continue;
+            }
 
             node->online = false;
             ESP_LOGW(TAG, "node %u offline (%u ms)", (unsigned)node_id,

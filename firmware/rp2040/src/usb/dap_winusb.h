@@ -16,4 +16,7 @@ bool dap_winusb_write(const uint8_t *data, uint16_t len);
 /* True when the IN endpoint is idle and can accept a new transfer. */
 bool dap_winusb_tx_ready(void);
 
+/* Re-arm the OUT endpoint if a reset or failed arm left it idle. */
+void dap_winusb_poll(void);
+
 #endif

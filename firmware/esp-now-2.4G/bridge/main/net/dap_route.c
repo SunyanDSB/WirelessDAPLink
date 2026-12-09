@@ -100,6 +100,11 @@ bool dap_route_serial_blocked(void)
     return s_state != DAP_IDLE;
 }
 
+bool dap_route_node_active(uint8_t node_id)
+{
+    return s_state == DAP_ACTIVE && s_node == node_id;
+}
+
 void dap_route_on_host(const wl_frame_t *f)
 {
     if (f->type == WL_TYPE_DAP_DATA || f->type == WL_TYPE_DAP_ACK) {
@@ -131,8 +136,14 @@ void dap_route_on_host(const wl_frame_t *f)
     if (action == WL_DAP_CTL_START) {
         uint8_t id = WL_ADDR_NODE_ID(f->dst);
         if (s_state != DAP_IDLE) {
-            send_ctl(WL_DAP_CTL_START_FAIL, WL_ERR_STATE);
-            return;
+            /* A new START means the previous host session is gone (RP2040
+             * rebooted or the host crashed). It never expires on its own
+             * once ACTIVE, so take the new session over instead of staying
+             * wedged forever. */
+            ESP_LOGW(TAG, "start in state %d: resetting stale session",
+                     (int)s_state);
+            resume_all();
+            s_state = DAP_IDLE;
         }
         if (id < WL_NODE_ID_MIN || id > WL_NODE_ID_MAX || !node_online(id)) {
             send_ctl(WL_DAP_CTL_START_FAIL, WL_ERR_NOT_FOUND);

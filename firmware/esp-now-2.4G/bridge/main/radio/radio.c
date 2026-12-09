@@ -135,7 +135,31 @@ static esp_err_t peer_write(const uint8_t mac[6], const uint8_t *lmk,
     if (lmk != NULL) {
         memcpy(peer.lmk, lmk, 16);
     }
-    return modify ? esp_now_mod_peer(&peer) : esp_now_add_peer(&peer);
+    esp_err_t err = modify ? esp_now_mod_peer(&peer) : esp_now_add_peer(&peer);
+    if (err == ESP_OK) {
+        /* Unicast peers run at 24 Mbps (54 Mbps ACK fails at this signal level); broadcast (discovery) keeps the
+         * long-range default rate. */
+        bool bcast = true;
+        for (int i = 0; i < 6; i++) {
+            if (mac[i] != 0xFF) {
+                bcast = false;
+                break;
+            }
+        }
+        if (!bcast) {
+            esp_now_rate_config_t rate = {
+                .phymode = WIFI_PHY_MODE_11G,
+                .rate = WIFI_PHY_RATE_24M,
+                .ersu = false,
+                .dcm = false,
+            };
+            esp_err_t rerr = esp_now_set_peer_rate_config(mac, &rate);
+            if (rerr != ESP_OK) {
+                ESP_LOGW(TAG, "peer rate: %s", esp_err_to_name(rerr));
+            }
+        }
+    }
+    return err;
 }
 
 int radio_add_peer(const uint8_t mac[6], const uint8_t *lmk, bool encrypt)

@@ -139,15 +139,21 @@ def main():
               hex_bytes(rsp))
 
         rsp = console.run("swd dap 00 ff")
-        check("info packet size", rsp == bytes([0x00, 0x02, 0x40, 0x00]),
+        check("info packet size", rsp == bytes([0x00, 0x02, 0x00, 0x01]),
               hex_bytes(rsp))
 
         rsp = console.run("swd dap 00 fe")
-        check("info packet count", rsp == bytes([0x00, 0x01, 0x01]),
+        check("info packet count", rsp == bytes([0x00, 0x01, 0x08]),
               hex_bytes(rsp))
 
         rsp = console.run("swd dap 02 01")
         check("connect SWD", rsp == bytes([0x02, 0x01]), hex_bytes(rsp))
+
+        # Pick the SWD clock explicitly for this run (the DAP layer defaults to
+        # 4 MHz when the host does not send SWJ_Clock).
+        clock = bytes([0x11]) + args.clock.to_bytes(4, "little")
+        rsp = console.run("swd dap " + hex_bytes(clock))
+        check("swj clock set", rsp == bytes([0x11, 0x00]), hex_bytes(rsp))
 
         # The host powers up the debug domain (pyOCD does the same).
         rsp = console.run("swd dap 05 00 01 00 00 00 00 50")
@@ -230,26 +236,26 @@ def main():
         check("block write/read 4 words", ok_w and ok_r,
               "%s / %s" % (hex_bytes(rsp[:4]), hex_bytes(rsp[4:8])))
 
-        # A 20-word request is capped at 15 words by the 64 B packet; the
+        # A 100-word request is capped at 63 words by the 256 B packet; the
         # next block must continue at the right address.
         tar_flash = bytes([0x05, 0x00, 0x01, 0x05]) + \
             args.flash_base.to_bytes(4, "little")
         tar_plus = bytes([0x05, 0x00, 0x01, 0x05]) + \
-            (args.flash_base + 60).to_bytes(4, "little")
+            (args.flash_base + 63 * 4).to_bytes(4, "little")
         console.run("swd dap " + hex_bytes(tar_flash))
-        rsp15 = console.run("swd dap 06 00 14 00 0f")
+        rsp_cap = console.run("swd dap 06 00 64 00 0f")
         console.run("swd dap " + hex_bytes(tar_plus))
         rsp5 = console.run("swd dap 06 00 05 00 0f")
-        ok = (len(rsp15) == 64 and rsp15[1:3] == bytes([15, 0]) and
+        ok = (len(rsp_cap) == 256 and rsp_cap[1:3] == bytes([63, 0]) and
               len(rsp5) == 24 and rsp5[1:3] == bytes([5, 0]))
         console.run("swd dap " + hex_bytes(tar_flash))
-        ref15 = console.run("swd dap 06 00 0f 00 0f")
+        ref63 = console.run("swd dap 06 00 3f 00 0f")
         console.run("swd dap " + hex_bytes(tar_plus))
         ref5 = console.run("swd dap 06 00 05 00 0f")
-        check("block 20 words capped",
-              ok and rsp15[4:] == ref15[4:] and rsp5[4:] == ref5[4:],
+        check("block 100 words capped",
+              ok and rsp_cap[4:] == ref63[4:] and rsp5[4:] == ref5[4:],
               "%d+%d bytes, %d+%d bytes" %
-              (len(rsp15), len(rsp5), len(ref15), len(ref5)))
+              (len(rsp_cap), len(rsp5), len(ref63), len(ref5)))
 
         # Match transfer against the DP IDCODE.
         rsp = console.run("swd dap " + hex_bytes(

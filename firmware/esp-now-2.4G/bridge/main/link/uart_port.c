@@ -39,14 +39,18 @@ static void uart_rx_task(void *arg)
         if (evt.type != UART_DATA) {
             continue;
         }
-        size_t want = evt.size < sizeof(buf) ? evt.size : sizeof(buf);
-        int n = uart_read_bytes(UART_PORT, buf, (uint32_t)want, 0);
-        if (n <= 0) {
-            continue;
-        }
-        wl_parser_feed(&s_parser, buf, (size_t)n);
-        while (wl_parser_next(&s_parser, &s_frame) == 1) {
-            wmp_on_frame(&s_frame);
+        /* Drain everything the driver has buffered, not just this event's
+         * size: a burst of small DAP frames can fill the event queue, and
+         * then no further event is posted until the next UART interrupt. */
+        for (;;) {
+            int n = uart_read_bytes(UART_PORT, buf, sizeof(buf), 0);
+            if (n <= 0) {
+                break;
+            }
+            wl_parser_feed(&s_parser, buf, (size_t)n);
+            while (wl_parser_next(&s_parser, &s_frame) == 1) {
+                wmp_on_frame(&s_frame);
+            }
         }
     }
 }
@@ -60,7 +64,6 @@ static void uart_tx_task(void *arg)
         size_t n = xStreamBufferReceive(s_tx, buf, sizeof(buf),
                                         portMAX_DELAY);
         if (n > 0) {
-            ESP_LOGI("tim", "uart tx n%u", (unsigned)n);
             uart_write_bytes(UART_PORT, buf, n);
         }
     }
@@ -81,7 +84,7 @@ void uart_port_init(void)
         .source_clk = UART_SCLK_DEFAULT,
     };
 
-    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, UART_RX_BUF, 0, 16,
+    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, UART_RX_BUF, 0, 64,
                                         &s_events, 0));
     ESP_ERROR_CHECK(uart_param_config(UART_PORT, &cfg));
     /* Deliver RX data to the task as soon as a few bytes land instead of

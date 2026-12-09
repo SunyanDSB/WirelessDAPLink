@@ -18,9 +18,9 @@
  * JTAG/SWO commands answer 0xFF (unsupported).
  */
 
-/* One request per packet, 64 B WinUSB bulk packet. */
-#define DAP_PACKET_SIZE 64u
-#define DAP_PACKET_COUNT 1u
+/* One request per packet; the size is reported to the host in Info. */
+#define DAP_PACKET_SIZE 256u
+#define DAP_PACKET_COUNT 8u
 
 /* Response status byte used by TransferBlock and friends. */
 #define DAP_TRANSFER_OK 1u
@@ -29,8 +29,8 @@
 #define DAP_TRANSFER_ERROR 8u
 #define DAP_TRANSFER_MISMATCH 0x10u
 
-/* Largest response this layer can produce (64 B request -> 64 B response). */
-#define DAP_RSP_MAX 64u
+/* Largest response this layer can produce (one packet sized buffer). */
+#define DAP_RSP_MAX 256u
 
 /* Execute one request. Returns the response length in bytes, or 0 when the
  * request is malformed (nothing to send back). Never writes past rsp_max. */

@@ -18,10 +18,11 @@
  *   offset 0   action    1B   wl_dap_ctl_t
  *   offset 1   reason    1B   wl_status_t
  *
- * v1 uses a stop-and-wait window of depth 1: at most one DAP_DATA is in
- * flight. A retransmit reuses the same session and subseq, so the receiver
- * must not execute the same subseq twice; it answers with the cached
- * response instead (or drops the repeat when there is nothing to resend).
+ * v1 used a stop-and-wait window of depth 1; v2 pipelines up to
+ * WL_DAP_WINDOW_DEPTH packets. A retransmit reuses the same session and
+ * subseq, so the receiver must not execute the same subseq twice; it answers
+ * with the cached response instead (or drops the repeat when there is nothing
+ * to resend). Responses are delivered to the host in subseq order.
  *
  * Implementations live in protocol/src/wl_dap.c. This header has no SDK
  * dependency and is shared by the RP2040 firmware, the node firmware and the
@@ -58,17 +59,18 @@ extern "C" {
 #define WL_DAP_FLAG_FIRST 0x01u
 #define WL_DAP_FLAG_LAST 0x02u
 
-/* CMSIS-DAP v2 packet size reported in ID_DAP_Info. RP2040 is a full-speed
- * device, so the safe value is one 64 B bulk packet. */
-#define WL_DAP_PACKET_MAX 64u
+/* CMSIS-DAP v2 packet size reported in ID_DAP_Info. A full-speed bulk
+ * endpoint carries this as several 64 B USB packets; the larger packet keeps
+ * block transfers at ~63 words instead of 15. */
+#define WL_DAP_PACKET_MAX 256u
 #define WL_DAP_DATA_MAX (WL_DAP_DATA_HDR_SIZE + WL_DAP_PACKET_MAX)
 
 /* Session number 0 is reserved as "none"; RP2040 picks 1..255 per session. */
 #define WL_DAP_SESSION_NONE 0u
 
-/* Stop-and-wait window (v1). The timeout covers a full air round trip
+/* Pipelined window (v2). The timeout covers a full air round trip
  * (RP2040 -> bridge -> node -> SWD -> back); ESP-NOW adds tens of ms. */
-#define WL_DAP_WINDOW_DEPTH 1u
+#define WL_DAP_WINDOW_DEPTH 8u
 #define WL_DAP_TIMEOUT_MS 50u
 #define WL_DAP_MAX_RETRIES 3u
 #define WL_DAP_IDLE_TIMEOUT_MS 30000u

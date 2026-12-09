@@ -7,10 +7,24 @@
 
 #define DAP_EP_OUT 0x07
 #define DAP_EP_IN 0x8D
-#define DAP_PACKET_SIZE 64
+#define DAP_PACKET_SIZE 256
 
 static uint8_t s_rx[DAP_PACKET_SIZE];
+static uint8_t s_tx[DAP_PACKET_SIZE];
 static bool s_tx_busy;
+static bool s_rx_armed;
+
+/* Keep the OUT endpoint armed ourselves: a usb reset or a failed arm at open
+ * time otherwise leaves the DAP interface silent until the next plug. */
+static void arm_out(void) {
+    if (!s_rx_armed && tud_ready()) {
+        s_rx_armed = usbd_edpt_xfer(0, DAP_EP_OUT, s_rx, sizeof(s_rx));
+    }
+}
+
+void dap_winusb_poll(void) {
+    arm_out();
+}
 
 static void dap_init(void) {
 }
@@ -18,6 +32,7 @@ static void dap_init(void) {
 static void dap_reset(uint8_t rhport) {
     (void)rhport;
     s_tx_busy = false;
+    s_rx_armed = false;
 }
 
 static uint16_t dap_open(uint8_t rhport, tusb_desc_interface_t const *itf,
@@ -50,7 +65,8 @@ static uint16_t dap_open(uint8_t rhport, tusb_desc_interface_t const *itf,
     }
 
     /* Arm the first OUT transfer; it is re-armed after every completion. */
-    usbd_edpt_xfer(rhport, DAP_EP_OUT, s_rx, sizeof(s_rx));
+    s_rx_armed = false;
+    arm_out();
     WL_LOGD("dap", "interface %u opened", (unsigned)itf->bInterfaceNumber);
     return (uint16_t)(p - (uint8_t const *)itf);
 }
@@ -68,10 +84,11 @@ static bool dap_xfer_cb(uint8_t rhport, uint8_t ep_addr,
     (void)xferred_bytes;
 
     if (ep_addr == DAP_EP_OUT) {
+        s_rx_armed = false;
         if (result == XFER_RESULT_SUCCESS && xferred_bytes != 0) {
             dap_session_on_usb_packet(s_rx, (uint16_t)xferred_bytes);
         }
-        usbd_edpt_xfer(rhport, DAP_EP_OUT, s_rx, sizeof(s_rx));
+        arm_out();
     } else if (ep_addr == DAP_EP_IN) {
         s_tx_busy = false;
     }
@@ -120,7 +137,8 @@ bool dap_winusb_write(const uint8_t *data, uint16_t len) {
     if (!dap_winusb_tx_ready()) {
         return false;
     }
-    if (!usbd_edpt_xfer(0, DAP_EP_IN, (uint8_t *)data, len)) {
+    memcpy(s_tx, data, len);
+    if (!usbd_edpt_xfer(0, DAP_EP_IN, s_tx, len)) {
         return false;
     }
     s_tx_busy = true;

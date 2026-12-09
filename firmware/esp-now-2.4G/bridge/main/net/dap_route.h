@@ -39,3 +39,7 @@ void dap_route_tick(void);
 
 /* True while serial traffic from the host must be held back. */
 bool dap_route_serial_blocked(void);
+
+/* True while a DAP session is running against this node (its traffic proves
+ * the node is alive even if heartbeats are delayed by the burst). */
+bool dap_route_node_active(uint8_t node_id);

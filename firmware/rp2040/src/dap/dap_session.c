@@ -15,8 +15,28 @@
 #define START_TIMEOUT_MS 3000u
 #define STOP_TIMEOUT_MS 500u
 #define IDLE_TIMEOUT_MS 30000u
-#define XFER_TIMEOUT_MS 50u
-#define XFER_RETRIES 3u
+/* Generous: the node may still be working through a pipelined burst;
+ * a premature retry storm closed sessions during flash erase. */
+#define XFER_TIMEOUT_MS 200u
+#define XFER_RETRIES 5u
+
+/* Pipelined window: the host may keep up to WL_DAP_WINDOW_DEPTH packets
+ * outstanding; responses are delivered to USB in the order the host sent
+ * them, even when the node answers out of order. */
+#define DAP_WINDOW WL_DAP_WINDOW_DEPTH
+#define DAP_QUEUE DAP_WINDOW
+
+typedef struct {
+    bool active; /* sent, response not yet delivered */
+    uint8_t subseq;
+    uint16_t len;
+    uint8_t data[WL_DAP_PACKET_MAX];
+    uint32_t deadline_ms;
+    uint8_t retries;
+    bool has_rsp;
+    uint16_t rsp_len;
+    uint8_t rsp[WL_DAP_PACKET_MAX];
+} dap_slot_t;
 
 static uint8_t s_state; /* WL_CFG_DAP_* */
 static bool s_auto;     /* session started by the DAP endpoint itself */
@@ -25,22 +45,23 @@ static uint8_t s_node;
 static uint8_t s_session;
 static uint32_t s_deadline_ms;
 
-/* One packet in flight (stop-and-wait) plus one queued host packet. */
-static bool s_tx_busy;
-static uint8_t s_tx_subseq;
-static uint8_t s_tx_data[WL_DAP_PACKET_MAX];
-static uint16_t s_tx_len;
-static uint32_t s_tx_deadline_ms;
-static uint8_t s_tx_retries;
-static uint8_t s_subseq;
+static dap_slot_t s_slot[DAP_WINDOW];
+static uint8_t s_next_subseq;    /* subseq assigned to the next packet */
+static uint8_t s_deliver_subseq; /* next response expected by the host */
+static uint8_t s_outstanding;    /* active slots */
 
-static uint8_t s_q_data[WL_DAP_PACKET_MAX];
-static uint16_t s_q_len;
-static bool s_q_valid;
+/* Host packets that arrive while the window is full. */
+static uint8_t s_q_data[DAP_QUEUE][WL_DAP_PACKET_MAX];
+static uint16_t s_q_len[DAP_QUEUE];
+static uint8_t s_q_head;
+static uint8_t s_q_tail;
+static uint8_t s_q_count;
 
-/* Response buffer handed to TinyUSB: it must outlive the USB transfer, so the
- * parser's frame buffer cannot be used directly. */
-static uint8_t s_rsp[WL_DAP_PACKET_MAX];
+/* The IN transfer's source buffer must stay valid until it completes. */
+static uint8_t s_in_rsp[WL_DAP_PACKET_MAX];
+static uint16_t s_in_len;
+static uint8_t s_in_subseq;
+static bool s_in_busy;
 
 static uint32_t now_ms(void) {
     return to_ms_since_boot(get_absolute_time());
@@ -92,17 +113,99 @@ static bool send_data(uint8_t subseq, const uint8_t *pkt, uint16_t len) {
     }
     payload[WL_DAP_OFF_SESSION] = s_session;
     payload[WL_DAP_OFF_SUBSEQ] = subseq;
-    payload[WL_DAP_OFF_FLAGS] = 0;
+    payload[WL_DAP_OFF_FLAGS] = WL_DAP_FLAG_FIRST | WL_DAP_FLAG_LAST;
     memcpy(payload + WL_DAP_OFF_PACKET, pkt, len);
     return wmp_link_send_frame(WL_TYPE_DAP_DATA, s_node, payload,
                                (uint16_t)(WL_DAP_DATA_HDR_SIZE + len));
 }
 
+static void queue_clear(void) {
+    s_q_head = 0;
+    s_q_tail = 0;
+    s_q_count = 0;
+}
+
+/* Deliver responses to USB strictly in host order. */
+static void flush_deliver(void) {
+    if (s_in_busy) {
+        if (!dap_winusb_tx_ready()) {
+            return;
+        }
+        /* Previous IN transfer completed. */
+        dap_slot_t *done = &s_slot[s_in_subseq % DAP_WINDOW];
+        if (done->active && done->subseq == s_in_subseq) {
+            done->active = false;
+            done->has_rsp = false;
+            if (s_outstanding > 0) {
+                s_outstanding--;
+            }
+        }
+        s_deliver_subseq = wl_dap_seq_next(s_deliver_subseq);
+        s_in_busy = false;
+    }
+
+    for (;;) {
+        dap_slot_t *slot = &s_slot[s_deliver_subseq % DAP_WINDOW];
+
+        if (!slot->active || slot->subseq != s_deliver_subseq || !slot->has_rsp) {
+            break;
+        }
+        if (!dap_winusb_tx_ready()) {
+            break;
+        }
+        memcpy(s_in_rsp, slot->rsp, slot->rsp_len);
+        s_in_len = slot->rsp_len;
+        s_in_subseq = slot->subseq;
+        if (!dap_winusb_write(s_in_rsp, s_in_len)) {
+            break;
+        }
+        s_in_busy = true;
+        s_in_subseq = slot->subseq;
+        s_deadline_ms = now_ms() + IDLE_TIMEOUT_MS;
+        break; /* one IN transfer at a time; poll completes it */
+    }
+}
+
+static void dispatch_host(void) {
+    while (s_q_count > 0 && s_outstanding < DAP_WINDOW) {
+        uint8_t subseq = s_next_subseq;
+        dap_slot_t *slot = &s_slot[subseq % DAP_WINDOW];
+        uint16_t len = s_q_len[s_q_head];
+
+        memset(slot, 0, sizeof(*slot));
+        slot->active = true;
+        slot->subseq = subseq;
+        slot->len = len;
+        memcpy(slot->data, s_q_data[s_q_head], len);
+        slot->retries = 0;
+        slot->deadline_ms = now_ms() + XFER_TIMEOUT_MS;
+
+        if (!send_data(subseq, slot->data, len)) {
+            /* Link is down; keep the host packet queued. */
+            slot->active = false;
+            break;
+        }
+        s_next_subseq = wl_dap_seq_next(s_next_subseq);
+        s_outstanding++;
+        s_q_head = (uint8_t)((s_q_head + 1u) % DAP_QUEUE);
+        s_q_count--;
+        s_deadline_ms = now_ms() + IDLE_TIMEOUT_MS;
+    }
+}
+
+static void window_clear(void) {
+    memset(s_slot, 0, sizeof(s_slot));
+    s_next_subseq = 0;
+    s_deliver_subseq = 0;
+    s_outstanding = 0;
+    s_in_busy = false;
+    queue_clear();
+}
+
 static void session_end(uint8_t reason) {
     s_state = WL_CFG_DAP_IDLE;
     s_auto = false;
-    s_tx_busy = false;
-    s_q_valid = false;
+    window_clear();
     notify(s_state, reason);
 }
 
@@ -111,9 +214,7 @@ void dap_session_init(void) {
     s_channel = 0;
     s_node = 0;
     s_session = 0;
-    s_subseq = 0;
-    s_tx_busy = false;
-    s_q_valid = false;
+    window_clear();
 }
 
 uint8_t dap_session_state(void) {
@@ -154,9 +255,7 @@ uint8_t dap_session_select(uint8_t channel) {
     if (s_session == 0) {
         s_session = 1;
     }
-    s_subseq = 0;
-    s_tx_busy = false;
-    s_q_valid = false;
+    window_clear();
 
     if (!send_ctl(WL_DAP_CTL_START, WL_OK)) {
         return WL_CFG_ACK_FAIL;
@@ -177,8 +276,7 @@ uint8_t dap_session_release(void) {
     (void)send_ctl(WL_DAP_CTL_STOP, WL_OK);
     s_state = WL_CFG_DAP_STOPPING;
     s_deadline_ms = now_ms() + STOP_TIMEOUT_MS;
-    s_tx_busy = false;
-    s_q_valid = false;
+    window_clear();
     notify(s_state, WL_CFG_DAP_ERR_NONE);
     WL_LOGI("dap", "release ch%u", (unsigned)s_channel);
     return WL_CFG_ACK_OK;
@@ -202,11 +300,13 @@ void dap_session_on_usb_packet(const uint8_t *data, uint16_t len) {
     }
 
     if (s_state == WL_CFG_DAP_STARTING) {
-        /* Hold the first packet until the bridge confirms the session. */
-        if (!s_q_valid) {
-            memcpy(s_q_data, data, len);
-            s_q_len = len;
-            s_q_valid = true;
+        /* Hold early packets until the bridge confirms the session. */
+        if (s_q_count == 0) {
+            memcpy(s_q_data[0], data, len);
+            s_q_len[0] = len;
+            s_q_head = 0;
+            s_q_tail = 1 % DAP_QUEUE;
+            s_q_count = 1;
         }
         return;
     }
@@ -215,23 +315,16 @@ void dap_session_on_usb_packet(const uint8_t *data, uint16_t len) {
         return;
     }
 
-    if (s_tx_busy) {
-        /* The host is stop-and-wait; keep at most one packet queued. */
-        if (!s_q_valid) {
-            memcpy(s_q_data, data, len);
-            s_q_len = len;
-            s_q_valid = true;
-        }
+    if (s_q_count >= DAP_QUEUE) {
+        WL_LOGW("dap", "host packet dropped (queue full)");
         return;
     }
-
-    s_tx_busy = true;
-    s_tx_subseq = s_subseq;
-    memcpy(s_tx_data, data, len);
-    s_tx_len = len;
-    s_tx_retries = 0;
-    s_tx_deadline_ms = now_ms() + XFER_TIMEOUT_MS;
-    (void)send_data(s_tx_subseq, s_tx_data, s_tx_len);
+    memcpy(s_q_data[s_q_tail], data, len);
+    s_q_len[s_q_tail] = len;
+    s_q_tail = (uint8_t)((s_q_tail + 1u) % DAP_QUEUE);
+    s_q_count++;
+    dispatch_host();
+    flush_deliver();
 }
 
 void dap_session_on_wmp(const wl_frame_t *f) {
@@ -252,20 +345,7 @@ void dap_session_on_wmp(const wl_frame_t *f) {
                 s_deadline_ms = now_ms() + IDLE_TIMEOUT_MS;
                 notify(s_state, WL_CFG_DAP_ERR_NONE);
                 WL_LOGI("dap", "active ch%u", (unsigned)s_channel);
-                if (s_q_valid) {
-                    uint8_t tmp[WL_DAP_PACKET_MAX];
-                    uint16_t qlen = s_q_len;
-
-                    memcpy(tmp, s_q_data, qlen);
-                    s_q_valid = false;
-                    s_tx_busy = true;
-                    s_tx_subseq = s_subseq;
-                    memcpy(s_tx_data, tmp, qlen);
-                    s_tx_len = qlen;
-                    s_tx_retries = 0;
-                    s_tx_deadline_ms = now_ms() + XFER_TIMEOUT_MS;
-                    (void)send_data(s_tx_subseq, s_tx_data, s_tx_len);
-                }
+                dispatch_host();
             }
         } else if (action == WL_DAP_CTL_START_FAIL) {
             if (s_state == WL_CFG_DAP_STARTING) {
@@ -292,7 +372,11 @@ void dap_session_on_wmp(const wl_frame_t *f) {
         if (p[WL_DAP_OFF_SESSION] != s_session) {
             return; /* stale session */
         }
-        if (!s_tx_busy || p[WL_DAP_OFF_SUBSEQ] != s_tx_subseq) {
+
+        uint8_t subseq = p[WL_DAP_OFF_SUBSEQ];
+        dap_slot_t *slot = &s_slot[subseq % DAP_WINDOW];
+        if (!slot->active || slot->subseq != subseq) {
+            WL_LOGW("dap", "rsp n%u ignored", (unsigned)subseq);
             return; /* duplicate or unsolicited response */
         }
 
@@ -300,27 +384,11 @@ void dap_session_on_wmp(const wl_frame_t *f) {
         if (n > WL_DAP_PACKET_MAX) {
             n = WL_DAP_PACKET_MAX;
         }
-        memcpy(s_rsp, p + WL_DAP_OFF_PACKET, n);
-        (void)dap_winusb_write(s_rsp, n);
-
-        s_tx_busy = false;
-        s_subseq++;
+        memcpy(slot->rsp, p + WL_DAP_OFF_PACKET, n);
+        slot->rsp_len = n;
+        slot->has_rsp = true;
         s_deadline_ms = now_ms() + IDLE_TIMEOUT_MS;
-
-        if (s_q_valid) {
-            uint8_t tmp[WL_DAP_PACKET_MAX];
-            uint16_t qlen = s_q_len;
-
-            memcpy(tmp, s_q_data, qlen);
-            s_q_valid = false;
-            s_tx_busy = true;
-            s_tx_subseq = s_subseq;
-            memcpy(s_tx_data, tmp, qlen);
-            s_tx_len = qlen;
-            s_tx_retries = 0;
-            s_tx_deadline_ms = now_ms() + XFER_TIMEOUT_MS;
-            (void)send_data(s_tx_subseq, s_tx_data, s_tx_len);
-        }
+        flush_deliver();
         return;
     }
 
@@ -343,6 +411,9 @@ void dap_session_poll(void) {
         return;
     }
 
+    /* Complete a finished IN transfer and start the next one. */
+    flush_deliver();
+
     if ((int32_t)(now - s_deadline_ms) >= 0) {
         (void)send_ctl(WL_DAP_CTL_STOP, WL_OK);
         session_end(WL_CFG_DAP_ERR_TIMEOUT);
@@ -350,18 +421,33 @@ void dap_session_poll(void) {
         return;
     }
 
-    if (!s_tx_busy || (int32_t)(now - s_tx_deadline_ms) < 0) {
-        return;
+    /* Retransmit any packet that is still waiting for its response. */
+    for (uint8_t i = 0; i < DAP_WINDOW; i++) {
+        dap_slot_t *slot = &s_slot[i];
+
+        if (!slot->active || slot->has_rsp) {
+            continue;
+        }
+        if ((int32_t)(now - slot->deadline_ms) < 0) {
+            continue;
+        }
+        if (slot->retries >= XFER_RETRIES) {
+            uint8_t n = slot->subseq;
+            uint8_t cmd = slot->len > 0 ? slot->data[0] : 0;
+            uint16_t len = slot->len;
+
+            WL_LOGW("dap", "retries exhausted: n%u cmd%02x len%u",
+                    (unsigned)n, (unsigned)cmd, (unsigned)len);
+            (void)send_ctl(WL_DAP_CTL_STOP, WL_ERR_TIMEOUT);
+            session_end(WL_CFG_DAP_ERR_TIMEOUT);
+            return;
+        }
+        slot->retries++;
+        WL_LOGW("dap", "retx n%u try%u", (unsigned)slot->subseq,
+                (unsigned)slot->retries);
+        (void)send_data(slot->subseq, slot->data, slot->len);
+        slot->deadline_ms = now + XFER_TIMEOUT_MS;
     }
 
-    if (s_tx_retries >= XFER_RETRIES) {
-        (void)send_ctl(WL_DAP_CTL_STOP, WL_ERR_TIMEOUT);
-        session_end(WL_CFG_DAP_ERR_TIMEOUT);
-        WL_LOGW("dap", "transfer retries exhausted, session closed");
-        return;
-    }
-
-    s_tx_retries++;
-    (void)send_data(s_tx_subseq, s_tx_data, s_tx_len);
-    s_tx_deadline_ms = now + XFER_TIMEOUT_MS;
+    dispatch_host();
 }

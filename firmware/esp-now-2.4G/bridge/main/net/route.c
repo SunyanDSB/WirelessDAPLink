@@ -11,6 +11,7 @@
 #include "link/uart_port.h"
 #include "wl_air.h"
 #include "wl_types.h"
+#include "wl_wmp.h"
 #include "link/wmp.h"
 #include "net/dap_route.h"
 
@@ -186,14 +187,10 @@ void route_on_wmp(const uint8_t *frame, size_t len, const uint8_t mac[6],
     }
 
     /* Forward the frame unchanged: SRC/DST/TYPE/SEQ stay meaningful for the
-     * RP2040, which routes SERIAL_UP by SRC. */
-    int rc;
-    if (frame[3] == WL_TYPE_DAP_DATA || frame[3] == WL_TYPE_DAP_ACK ||
-        frame[3] == WL_TYPE_DAP_CTL) {
-        rc = uart_port_send_now(frame, len);
-    } else {
-        rc = uart_port_send(frame, len, 10);
-    }
+     * RP2040, which routes SERIAL_UP by SRC. All host-bound frames go through
+     * the TX stream buffer: a direct UART write from the radio callback would
+     * interleave with the TX task and corrupt the stream. */
+    int rc = uart_port_send(frame, len, 10);
     if (rc != 0) {
         s_host_drop++;
         ESP_LOGW(TAG, "host queue full, dropped %u bytes", (unsigned)len);
@@ -219,8 +216,9 @@ int route_send_serial(uint8_t node_id, const void *data, size_t len)
 }
 
 /* One DAP frame in flight: keep the bytes stable until ESP-NOW has copied
- * or sent them, without waiting for the transmit callback. */
-static uint8_t s_dap_buf[128];
+ * or sent them, without waiting for the transmit callback. Sized for the
+ * largest DAP packet (256 B payload plus WMP framing). */
+static uint8_t s_dap_buf[WL_WMP_MAX_FRAME];
 
 int route_send_dap(uint8_t node_id, const void *data, size_t len)
 {

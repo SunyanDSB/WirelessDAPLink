@@ -57,6 +57,11 @@
 
 static uint32_t s_match_retries;
 static uint32_t s_wait_retries = 100u;
+
+/* Session default when the host does not send SWJ_Clock; a host value always
+ * wins. 4 MHz is verified stable over the wireless path (1 MB flash runs). */
+#define DAP_DEFAULT_CLOCK_HZ 4000000u
+static bool s_clock_set;
 static uint32_t s_tar;
 static bool s_tar_valid;
 
@@ -73,6 +78,7 @@ static bool s_serial_ready;
 void dap_cmd_reset(void)
 {
     s_match_retries = 0;
+    s_clock_set = false;
     swd_bitbang_set_idle_clocks(0);
     swd_bitbang_set_turnaround(1);
 }
@@ -177,6 +183,9 @@ static size_t dap_connect(const uint8_t *req, size_t req_len, uint8_t *rsp)
     rsp[1] = 0;
     if (port != 0 && port != 1) {
         return 2;
+    }
+    if (!s_clock_set) {
+        swd_set_clock_hz(DAP_DEFAULT_CLOCK_HZ);
     }
     if (swd_connect(NULL) == 0) {
         /* Port selection only, like the CMSIS-DAP reference: the host powers
@@ -628,6 +637,7 @@ static size_t dap_swj_clock(const uint8_t *req, size_t req_len, uint8_t *rsp)
         return 0;
     }
     swd_set_clock_hz(wl_get_u32le(req + 1));
+    s_clock_set = true;
     rsp[0] = DAP_ID_SWJ_CLOCK;
     rsp[1] = 0;
     return 2;

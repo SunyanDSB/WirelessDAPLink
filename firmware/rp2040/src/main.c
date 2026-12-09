@@ -10,6 +10,7 @@
 #include "log/wl_log.h"
 #include "store/bind_store.h"
 #include "usb/cdc_ports.h"
+#include "usb/dap_winusb.h"
 #include "wl_protocol.h"
 
 /*
@@ -43,6 +44,7 @@ int main(void) {
         wmp_uart_poll();
         wmp_link_poll();
         dap_session_poll();
+        dap_winusb_poll();
 
         if (!banner_sent && tud_ready()) {
             banner_sent = true;

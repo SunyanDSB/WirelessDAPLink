@@ -1,0 +1,7 @@
+# WirelessDAPLink project defaults for pyOCD.
+#
+# The wireless DAP link is validated at 4 MHz SWD (repeated 1 MB flash runs),
+# and the firmware defaults to 4 MHz when the host sends no SWJ_Clock. pyOCD
+# sends its own default of 1 MHz on every open, so align the project default
+# here. Keep this file ASCII-only: pyOCD reads it with the system encoding.
+frequency: 4000000
