@@ -1,6 +1,7 @@
 #include "usb/dap_winusb.h"
 
 #include "tusb.h"
+#include "pico/time.h"
 #include "pico/usb_reset.h" /* usbd_pvt + reset class driver functions */
 #include "dap/dap_session.h"
 #include "log/wl_log.h"
@@ -12,7 +13,12 @@
 static uint8_t s_rx[DAP_PACKET_SIZE];
 static uint8_t s_tx[DAP_PACKET_SIZE];
 static bool s_tx_busy;
+static uint32_t s_tx_start_ms;
 static bool s_rx_armed;
+
+static uint32_t now_ms(void) {
+    return to_ms_since_boot(get_absolute_time());
+}
 
 /* Keep the OUT endpoint armed ourselves: a usb reset or a failed arm at open
  * time otherwise leaves the DAP interface silent until the next plug. */
@@ -33,6 +39,9 @@ static void dap_reset(uint8_t rhport) {
     (void)rhport;
     s_tx_busy = false;
     s_rx_armed = false;
+    /* The host went away (re-enumeration, replug or reconnect): the session
+     * it owned is stale. Stop it so the next host starts clean. */
+    dap_session_on_host_reset();
 }
 
 static uint16_t dap_open(uint8_t rhport, tusb_desc_interface_t const *itf,
@@ -74,8 +83,21 @@ static uint16_t dap_open(uint8_t rhport, tusb_desc_interface_t const *itf,
 static bool dap_control_xfer_cb(uint8_t rhport, uint8_t stage,
                                 tusb_control_request_t const *request) {
     (void)rhport;
-    (void)stage;
-    (void)request;
+
+    /* The host resets a pipe when its handle closes; the stack drops the
+     * transfer we had armed, so forget our copy of that state. */
+    if (stage == CONTROL_STAGE_SETUP &&
+        request->bmRequestType_bit.type == TUSB_REQ_TYPE_STANDARD &&
+        request->bRequest == TUSB_REQ_CLEAR_FEATURE &&
+        request->wValue == TUSB_REQ_FEATURE_EDPT_HALT) {
+        uint8_t ep_addr = tu_u16_low(request->wIndex);
+
+        if (ep_addr == DAP_EP_OUT) {
+            s_rx_armed = false; /* arm_out() re-arms it */
+        } else if (ep_addr == DAP_EP_IN) {
+            s_tx_busy = false; /* queued response was discarded */
+        }
+    }
     return false;
 }
 
@@ -130,6 +152,26 @@ bool dap_winusb_tx_ready(void) {
     return tud_ready() && !s_tx_busy;
 }
 
+bool dap_winusb_tx_stale(uint32_t ms) {
+    if (!s_tx_busy) {
+        return false;
+    }
+    return (uint32_t)(now_ms() - s_tx_start_ms) >= ms;
+}
+
+void dap_winusb_abort_tx(void) {
+    if (!s_tx_busy || !tud_ready()) {
+        s_tx_busy = false;
+        return;
+    }
+    /* The stall drops the queued payload from the endpoint buffer; clearing
+     * it right away leaves the endpoint usable for the new host. The stall
+     * window is microseconds and happens before the new host reads. */
+    usbd_edpt_stall(0, DAP_EP_IN);
+    usbd_edpt_clear_stall(0, DAP_EP_IN);
+    s_tx_busy = false;
+}
+
 bool dap_winusb_write(const uint8_t *data, uint16_t len) {
     if (data == NULL || len == 0 || len > DAP_PACKET_SIZE) {
         return false;
@@ -142,5 +184,6 @@ bool dap_winusb_write(const uint8_t *data, uint16_t len) {
         return false;
     }
     s_tx_busy = true;
+    s_tx_start_ms = now_ms();
     return true;
 }

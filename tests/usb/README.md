@@ -10,6 +10,7 @@
 | `test_p3_single.py` | P3 单节点验收：等通道上线、回环校验、丢弃计数不增长 |
 | `test_p5_dap_node.py` | P5 node DAP 命令层：经串口注入 CMSIS-DAP 请求，校验 Info/Transfer/TransferBlock |
 | `test_p5_dap_e2e.py` | P5 端到端：配置口 DAP_SELECT/RELEASE、模式仲裁、串口暂停、WinUSB 数据面（`--no-usb` 可跳过） |
+| `dap_host_crash.py` | 异常退出恢复：发一条 DAP 请求不读响应就退出，验证下一个主机不再读到残留响应 |
 | `winusb_dap.py` | Windows 下直接走 WinUSB 打开 CMSIS-DAP 接口的辅助模块（不依赖 pyusb） |
 
 ## test_p3_single.py
@@ -70,3 +71,15 @@ python tests/usb/test_5ch.py --bytes 8192 --rounds 5 --chunk 256
 ```
 
 退出码 0 表示所有通道的收发字节完全一致。
+
+## dap_host_crash.py
+
+模拟主机在「请求已发出、响应未读」之间崩溃：先做一次正常交换确认会话在跑，再发
+一条 `DAP_Info` 请求，不读响应直接退出，响应就留在探针的 IN 端点上。
+
+```powershell
+python tests/usb/dap_host_crash.py --request 0001
+```
+
+随后 1 s 以上再运行 pyOCD 或其它主机，应当直接可用，不需要 `DAP_RELEASE` 或复位
+RP2040；恢复过程见 [bringup.md](../../docs/bringup.md)「异常退出恢复」。

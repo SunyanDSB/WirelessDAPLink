@@ -16,6 +16,14 @@ bool dap_winusb_write(const uint8_t *data, uint16_t len);
 /* True when the IN endpoint is idle and can accept a new transfer. */
 bool dap_winusb_tx_ready(void);
 
+/* True when an IN transfer has been pending for at least `ms`. A host that
+ * died between a request and its response leaves the queued response behind;
+ * the next host would read it as the answer to its own request. */
+bool dap_winusb_tx_stale(uint32_t ms);
+
+/* Drop the pending IN transfer so it cannot be delivered to a new host. */
+void dap_winusb_abort_tx(void);
+
 /* Re-arm the OUT endpoint if a reset or failed arm left it idle. */
 void dap_winusb_poll(void);
 

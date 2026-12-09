@@ -19,6 +19,10 @@
  * a premature retry storm closed sessions during flash erase. */
 #define XFER_TIMEOUT_MS 200u
 #define XFER_RETRIES 5u
+/* A host that dies between a request and its response leaves the response
+ * queued on IN. The next host would read it as the answer to its own
+ * request, so a pending IN this old means reconnect, not a slow read. */
+#define STALE_IN_MS 1000u
 
 /* Pipelined window: the host may keep up to WL_DAP_WINDOW_DEPTH packets
  * outstanding; responses are delivered to USB in the order the host sent
@@ -49,6 +53,12 @@ static dap_slot_t s_slot[DAP_WINDOW];
 static uint8_t s_next_subseq;    /* subseq assigned to the next packet */
 static uint8_t s_deliver_subseq; /* next response expected by the host */
 static uint8_t s_outstanding;    /* active slots */
+
+/* DAP_CTL carries no session id, so a STOP_ACK that arrives after a new
+ * session has already been started belongs to the previous one. Track which
+ * START a STOP was sent for and ignore the reply once a newer START went out. */
+static uint8_t s_start_gen;
+static uint8_t s_stop_gen;
 
 /* Host packets that arrive while the window is full. */
 static uint8_t s_q_data[DAP_QUEUE][WL_DAP_PACKET_MAX];
@@ -103,6 +113,12 @@ static bool send_ctl(uint8_t action, uint8_t reason) {
 
     return wmp_link_send_frame(WL_TYPE_DAP_CTL, s_node, payload,
                                sizeof(payload));
+}
+
+/* Ask the module to release the target for the session currently running. */
+static void request_stop(uint8_t reason) {
+    s_stop_gen = s_start_gen;
+    (void)send_ctl(WL_DAP_CTL_STOP, reason);
 }
 
 static bool send_data(uint8_t subseq, const uint8_t *pkt, uint16_t len) {
@@ -209,6 +225,23 @@ static void session_end(uint8_t reason) {
     notify(s_state, reason);
 }
 
+/* End a running session and tell the module to release the target. */
+static void session_abort(uint8_t reason) {
+    if (s_state == WL_CFG_DAP_IDLE) {
+        return;
+    }
+    request_stop(WL_OK);
+    session_end(reason);
+}
+
+void dap_session_on_host_reset(void) {
+    if (s_state == WL_CFG_DAP_IDLE) {
+        return;
+    }
+    session_abort(WL_CFG_DAP_ERR_NONE);
+    WL_LOGW("dap", "usb reset, session ch%u closed", (unsigned)s_channel);
+}
+
 void dap_session_init(void) {
     s_state = WL_CFG_DAP_IDLE;
     s_channel = 0;
@@ -260,6 +293,7 @@ uint8_t dap_session_select(uint8_t channel) {
     if (!send_ctl(WL_DAP_CTL_START, WL_OK)) {
         return WL_CFG_ACK_FAIL;
     }
+    s_start_gen++;
     s_state = WL_CFG_DAP_STARTING;
     s_deadline_ms = now_ms() + START_TIMEOUT_MS;
     notify(s_state, WL_CFG_DAP_ERR_NONE);
@@ -273,7 +307,7 @@ uint8_t dap_session_release(void) {
         return WL_CFG_ACK_OK;
     }
 
-    (void)send_ctl(WL_DAP_CTL_STOP, WL_OK);
+    request_stop(WL_OK);
     s_state = WL_CFG_DAP_STOPPING;
     s_deadline_ms = now_ms() + STOP_TIMEOUT_MS;
     window_clear();
@@ -288,6 +322,14 @@ void dap_session_on_usb_packet(const uint8_t *data, uint16_t len) {
     }
     if (len > WL_DAP_PACKET_MAX) {
         len = WL_DAP_PACKET_MAX;
+    }
+
+    /* A response nobody read belongs to the previous host: drop it and
+     * restart the session before serving the new host. */
+    if (dap_winusb_tx_stale(STALE_IN_MS)) {
+        WL_LOGW("dap", "stale IN, host reconnected");
+        dap_winusb_abort_tx();
+        session_abort(WL_CFG_DAP_ERR_NONE);
     }
 
     if (s_state == WL_CFG_DAP_IDLE) {
@@ -353,8 +395,18 @@ void dap_session_on_wmp(const wl_frame_t *f) {
                 session_end(why);
                 WL_LOGW("dap", "start failed, reason %u", (unsigned)why);
             }
-        } else if (action == WL_DAP_CTL_STOP_ACK ||
-                   action == WL_DAP_CTL_STOP) {
+        } else if (action == WL_DAP_CTL_STOP_ACK) {
+            /* Reply to our own STOP. A newer START may already have gone out
+             * (host reconnect); its session must survive this late answer. */
+            if (s_state != WL_CFG_DAP_IDLE && s_start_gen == s_stop_gen) {
+                uint8_t why = reason_code(reason);
+                session_end(why);
+                WL_LOGI("dap", "stopped, reason %u", (unsigned)why);
+            } else if (s_state != WL_CFG_DAP_IDLE) {
+                WL_LOGD("dap", "stale stop ack ignored");
+            }
+        } else if (action == WL_DAP_CTL_STOP) {
+            /* The module ended the session (node offline, takeover). */
             if (s_state != WL_CFG_DAP_IDLE) {
                 uint8_t why = reason_code(reason);
                 session_end(why);
@@ -400,7 +452,7 @@ void dap_session_poll(void) {
 
     if (s_state == WL_CFG_DAP_STARTING || s_state == WL_CFG_DAP_STOPPING) {
         if ((int32_t)(now - s_deadline_ms) >= 0) {
-            (void)send_ctl(WL_DAP_CTL_STOP, WL_OK);
+            request_stop(WL_OK);
             session_end(WL_CFG_DAP_ERR_TIMEOUT);
             WL_LOGW("dap", "state %u timeout", (unsigned)s_state);
         }
@@ -415,7 +467,7 @@ void dap_session_poll(void) {
     flush_deliver();
 
     if ((int32_t)(now - s_deadline_ms) >= 0) {
-        (void)send_ctl(WL_DAP_CTL_STOP, WL_OK);
+        request_stop(WL_OK);
         session_end(WL_CFG_DAP_ERR_TIMEOUT);
         WL_LOGW("dap", "idle timeout, session closed");
         return;
@@ -438,7 +490,7 @@ void dap_session_poll(void) {
 
             WL_LOGW("dap", "retries exhausted: n%u cmd%02x len%u",
                     (unsigned)n, (unsigned)cmd, (unsigned)len);
-            (void)send_ctl(WL_DAP_CTL_STOP, WL_ERR_TIMEOUT);
+            request_stop(WL_ERR_TIMEOUT);
             session_end(WL_CFG_DAP_ERR_TIMEOUT);
             return;
         }

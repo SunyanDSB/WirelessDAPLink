@@ -10,9 +10,10 @@
  *
  * The session is started from the configuration port (DAP_SELECT) and drives
  * the module's mode arbitration with DAP_CTL. While it runs, the CMSIS-DAP
- * endpoint and the wireless DAP_DATA path are bridged one packet at a time
- * (stop-and-wait, 10 ms timeout, 3 retransmits). Serial traffic is held back
- * for the whole session.
+ * endpoint and the wireless DAP_DATA path are bridged with a window of
+ * WL_DAP_WINDOW_DEPTH outstanding packets; responses reach the host in the
+ * order it sent the requests. Serial traffic is held back for the whole
+ * session.
  */
 
 void dap_session_init(void);
@@ -33,6 +34,10 @@ bool dap_session_blocks_serial(void);
 
 /* One OUT packet from the CMSIS-DAP interface. */
 void dap_session_on_usb_packet(const uint8_t *data, uint16_t len);
+
+/* The USB host went away (bus reset, replug, reconnect). Ends the running
+ * session so the next host does not inherit its state. */
+void dap_session_on_host_reset(void);
 
 /* DAP_DATA / DAP_ACK / DAP_CTL frame from the module. */
 void dap_session_on_wmp(const wl_frame_t *f);
