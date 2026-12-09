@@ -373,8 +373,18 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
                 rc = raw_xfer(r, &rd, false);
             } else {
                 /* AP reads are posted: the first access only starts the read,
-                 * every later one returns the previous value. TAR advances
-                 * once per access, so a batched read walks memory in step. */
+                 * every later one returns the previous value. The last read
+                 * of a run is fetched with RDBUFF instead of starting yet
+                 * another read, so TAR advances exactly once per requested
+                 * word and the next packet continues at the right address. */
+                bool next_ap_read = false;
+
+                if (i + 1u < want && in < req_len) {
+                    uint8_t nr = req[in];
+
+                    next_ap_read = (nr & 0x01u) != 0 && (nr & 0x02u) != 0 &&
+                                   (nr & 0x10u) == 0;
+                }
                 if (!post_read) {
                     uint32_t d = 0;
 
@@ -385,7 +395,12 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
                     }
                     post_read = true;
                 }
-                rc = raw_xfer(r, &rd, false);
+                if (next_ap_read) {
+                    rc = raw_xfer(r, &rd, false);
+                } else {
+                    rc = raw_xfer(0x0Eu, &rd, false); /* RDBUFF: last of run */
+                    post_read = false;
+                }
             }
             if (rc != 0) {
                 status = xfer_status(rc);
