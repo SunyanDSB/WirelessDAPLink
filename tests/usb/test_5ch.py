@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Simultaneous bidirectional test for the 5 WirelessDAPLink channel ports.
+"""Simultaneous bidirectional test for the WirelessDAPLink channel ports.
 
-P1 firmware loops each channel back (USB CDC OUT -> ring -> USB CDC IN), so a
-correct run should echo every byte unchanged on all channels at the same time.
+Every channel port is echoed through its paired node (user UART TX/RX
+shorted), so a correct run should return every byte unchanged on all tested
+channels at the same time.
 
 Usage:
     python tests/usb/test_5ch.py
+    python tests/usb/test_5ch.py --channels 1,2,3
     python tests/usb/test_5ch.py --bytes 8192 --rounds 5 --chunk 256
 
-Exit code 0 only when all channels echo the full payload with no mismatch.
+Exit code 0 only when all tested channels echo the full payload unchanged.
 """
 
 import argparse
@@ -23,16 +25,16 @@ VID = 0x1209
 CHANNELS = 5
 
 
-def find_channels():
+def find_channels(wanted):
     found = {}
     for port in list_ports.comports():
         if port.vid != VID:
             continue
         desc = port.description or ""
-        for ch in range(1, CHANNELS + 1):
+        for ch in wanted:
             if desc.startswith(f"WL Channel{ch}"):
                 found[ch] = port.device
-    missing = [ch for ch in range(1, CHANNELS + 1) if ch not in found]
+    missing = [ch for ch in wanted if ch not in found]
     if missing:
         raise SystemExit(
             f"missing channel ports: {missing}. "
@@ -45,7 +47,8 @@ def make_payload(channel, size):
     return bytes(((i * 7 + channel * 13) & 0xFF) for i in range(size))
 
 
-def run_channel(channel, port_name, total, chunk, rounds, barrier, results):
+def run_channel(channel, port_name, total, chunk, rounds, barrier, results,
+                rate_bps=0.0):
     result = {
         "port": port_name,
         "sent": 0,
@@ -63,6 +66,12 @@ def run_channel(channel, port_name, total, chunk, rounds, barrier, results):
         result["error"] = f"open: {exc}"
         return
 
+    # Drop whatever a previous run left in the pipe; the payload check below
+    # assumes the first byte we read belongs to this run.
+    ser.reset_input_buffer()
+    time.sleep(0.5)
+    ser.reset_input_buffer()
+
     try:
         barrier.wait()
         for rnd in range(rounds):
@@ -70,12 +79,20 @@ def run_channel(channel, port_name, total, chunk, rounds, barrier, results):
             sent = 0
             received = bytearray()
             started = time.perf_counter()
-            deadline = started + max(10.0, total / 2000.0 + 5.0)
+            if rate_bps > 0:
+                deadline = started + total / rate_bps + 10.0
+            else:
+                deadline = started + max(10.0, total / 2000.0 + 5.0)
 
             while sent < total or len(received) < total:
                 if sent < total:
                     n = ser.write(data[sent:sent + chunk])
                     sent += n or 0
+                    if rate_bps > 0:
+                        due = started + sent / rate_bps
+                        now = time.perf_counter()
+                        if due > now:
+                            time.sleep(due - now)
 
                 if len(received) < total:
                     waiting = ser.in_waiting or 0
@@ -109,25 +126,38 @@ def main():
                         help="rounds per channel (default 3)")
     parser.add_argument("--chunk", type=int, default=256,
                         help="write chunk size (default 256)")
+    parser.add_argument("--channels", default="",
+                        help="comma separated channels to test "
+                             "(default: all 5)")
+    parser.add_argument("--rate-kbps", type=float, default=0.0,
+                        help="pace writes to this rate per channel (KB/s); "
+                             "0 sends as fast as the link accepts")
     args = parser.parse_args()
 
     if args.bytes <= 0 or args.rounds <= 0 or args.chunk <= 0:
         raise SystemExit("--bytes, --rounds and --chunk must be positive")
 
-    ports = find_channels()
-    for ch in range(1, CHANNELS + 1):
+    if args.channels:
+        wanted = sorted({int(c) for c in args.channels.split(",") if c.strip()})
+    else:
+        wanted = list(range(1, CHANNELS + 1))
+    if not wanted or any(ch < 1 or ch > CHANNELS for ch in wanted):
+        raise SystemExit("--channels must list values from 1 to 5")
+
+    ports = find_channels(wanted)
+    for ch in wanted:
         print(f"channel {ch}: {ports[ch]}")
 
     results = {}
-    barrier = threading.Barrier(CHANNELS)
+    barrier = threading.Barrier(len(wanted))
     threads = []
     started = time.perf_counter()
 
-    for ch in range(1, CHANNELS + 1):
+    for ch in wanted:
         thread = threading.Thread(
             target=run_channel,
             args=(ch, ports[ch], args.bytes, args.chunk, args.rounds,
-                  barrier, results),
+                  barrier, results, args.rate_kbps * 1024.0),
             name=f"ch{ch}",
         )
         thread.start()
@@ -144,7 +174,7 @@ def main():
     failed = False
     total_bytes = 0
 
-    for ch in range(1, CHANNELS + 1):
+    for ch in wanted:
         r = results.get(ch)
         if r is None:
             print(f"{ch:>2}  {'?':<8} {'-':>7} {'-':>7} {'no':>6} "

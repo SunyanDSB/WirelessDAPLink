@@ -372,7 +372,9 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
             continue;
         }
 
-        size_t need = rnw ? (match ? 1u : 4u) : 0u;
+        /* Only a normal read returns data. A match read carries no data in
+         * the response (CMSIS-DAP: "no data is sent for other operations"). */
+        size_t need = (rnw && !match) ? 4u : 0u;
         if (out + need > rsp_max) {
             break;
         }
@@ -488,12 +490,15 @@ static size_t dap_transfer(const uint8_t *req, size_t req_len, uint8_t *rsp,
                 status = xfer_status(rc);
                 break;
             }
-            rsp[out++] = hit ? 1u : 0u;
-            done++;
             if (!hit) {
+                /* A failed match neither returns a data byte nor counts as
+                 * an executed transfer: the CMSIS-DAP reference breaks out
+                 * before incrementing its response counter and only raises
+                 * DAP_TRANSFER_MISMATCH. */
                 status = (uint8_t)(DAP_TRANSFER_OK | DAP_TRANSFER_MISMATCH);
                 break;
             }
+            done++; /* a successful match returns no data either */
             continue;
         }
 

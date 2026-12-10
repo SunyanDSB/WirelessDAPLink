@@ -6,7 +6,8 @@
 | ID | 标题 | 状态 | 影响阶段 |
 |---|---|---|---|
 | ISSUE-001 | bridge 多节点发送调度 | 未解决（已回退为直发） | P4 / P5 |
-| ISSUE-002 | Keil 经无线 DAP(v2) 擦除失败 | 未解决（探针侧已排除） | P5 |
+| ISSUE-002 | Keil 经无线 DAP(v2) 擦除失败 | 已解决（match 响应语义） | P5 |
+| ISSUE-003 | node DAP 与 CMSIS-DAP 规范的剩余偏差 | 未解决（不影响 Keil） | P5 |
 
 ---
 
@@ -110,7 +111,7 @@
 ## ISSUE-002：Keil 经无线 DAP(v2) 擦除失败
 
 - **首次记录**：2026-12-09
-- **状态**：未解决。探针侧已用 Keil 自己的 FLM 独立验证可执行、可擦除，pyOCD 全流程正常。
+- **状态**：已解决（2026-12-10）。根因是 `DAP_Transfer` 的 value-match 响应与 CMSIS-DAP 不符。
 - **影响**：µVision 无法通过无线探针烧录，日常烧录需改用 pyOCD。
 - **相关代码**：`firmware/esp-now-2.4G/node/main/dap/dap_cmd.c`
 - **相关文档**：`docs/bringup.md` 调试验收一节
@@ -140,7 +141,17 @@
 
 Keil 在「Init 成功」与「调用擦除」之间自行放弃，该决策依据不体现在 DAP 报文上。
 排查过程中修正的探针侧缺陷（状态映射、match posted 语义、match mask、陈旧读排空、
-banked 读链式）把失败点从 `RDDI-DAP Error` 推进到「Init 后直接 UnInit」，但未能闭环。
+banked 读链式、match 响应的数据与计数语义）把失败点从 `RDDI-DAP Error` 推进到
+「Init 后直接 UnInit」，但未能闭环。
+
+2026-12-10 按 CMSIS-DAP v2.1.1 与 DAPLink `DAP.c` 逐命令审计，并用 `build/` 下
+Keil 抓包核对实际命令集合：Keil 只发 Info/Connect/HostStatus/SWJ_Clock/
+TransferConfigure/SWD_Configure/SWJ_Sequence/SWJ_Pins/Transfer/TransferBlock/
+WriteABORT/Disconnect，**从不发** ExecuteCommands(0x7F)、SWD_Sequence(0x1D)、
+ResetTarget(0x0A)、Delay(0x09)，因此这几条的实现偏差与本问题无关。
+仍存疑的可达偏差：match 掩码比较方式（本实现两侧都掩）、`DAP_Info` 的 ID 编号
+（0x05–0x08 未实现、0x09 回的是厂商名而非固件版本）、`DAP_SWJ_Pins` 只回 nRESET
+一位且未按规范回全部引脚、每次 AP 写前后各插一次 DP CTRL/STAT 读。
 
 缺少可用的对照：本机唯一的真实 DAPLink 为 v1(HID) 固件，其 mbed 复合驱动在 Windows 11
 上 `DriverEntry` 失败（problem 0xc0e90002），无法做参考报文比对。
@@ -155,3 +166,64 @@ banked 读链式）把失败点从 `RDDI-DAP Error` 推进到「Init 后直接 U
 1. 用一台能正常工作的 CMSIS-DAP v2 探针抓取 Keil 的报文，与无线探针逐字节对照；
 2. 或安装 USBPcap 做 USB 层抓包，确认 Keil 读取的每个响应；
 3. 若两者都不可得，评估在 v1（HID）通道上实现 CMSIS-DAP 兼容接口。
+
+### 6. 结论（已解决）
+
+**根因**：`DAP_Transfer` 里 value-match 读的响应写错了。CMSIS-DAP 规定 match 读
+「no data is sent for other operations」，且匹配失败时不计入 Transfer Count；
+实现里每个 match 读多发 1 个数据字节，匹配失败时还把它计入计数。
+
+Keil 的 Target DLL 在 `Init` 之后用 match 读轮询目标状态，它按自己发出的请求计算
+期望的响应长度并校验。多出来的字节和错误的总数让它认为这一包传输不可信，
+于是在 `Init` 返回成功之后直接放弃、转去调用 `UnInit`——这正是「从未调用
+`EraseChip`/`EraseSector`」的来源。
+
+**修正**：`dap_cmd.c` 的 match 分支不再写数据字节，匹配失败时 `break` 且不 `done++`；
+响应空间检查也不再为 match 预留字节。测试 `tests/usb/test_p5_dap_node.py` 的
+`transfer match hit/miss` 断言同步改为 `05 01 01` / `05 00 11`。
+
+**验证**：µVision 5.43.1 经无线探针烧录 STM32F429IGT6 成功；
+回读 `0x08000000 = 0x20000660`、`0x08000004 = 0x080000C5`，与工程镜像的向量表一致。
+
+**排查中排除的项**（有抓包依据，不要再往这些方向查）：Keil 从不发送
+`DAP_ExecuteCommands(0x7F)`、`DAP_SWD_Sequence(0x1D)`、`DAP_ResetTarget(0x0A)`、
+`DAP_Delay(0x09)`，这几条命令的实现偏差与本问题无关。
+
+**遗留**：`DAP_Info` 的 ID 编号（0x05–0x08 未实现、0x09 回的是厂商名而非固件版本、
+字符串 Len 不含 `\0`）和 `DAP_SWJ_Pins` 只回 nRESET 一位，与规范仍不符，
+本次未修改，另开条目跟踪。
+
+---
+
+## ISSUE-003：node DAP 与 CMSIS-DAP 规范的剩余偏差
+
+- **首次记录**：2026-12-10
+- **状态**：未解决。Keil 实测已不受影响，但实现与 CMSIS-DAP v2.1.1 不一致。
+- **影响**：可能影响 Keil 之外的主机（严格校验响应长度或 ID 的客户端）。
+- **相关代码**：`firmware/esp-now-2.4G/node/main/dap/dap_cmd.c`
+- **依据**：CMSIS-DAP v2.1.1 规范（`DAP_Info` / `DAP_SWJ_Pins` /
+  `DAP_ExecuteCommands` / `DAP_SWD_Sequence` / `DAP_SWD_Configure` 各页）。
+
+### 1. 待修项
+
+1. **`DAP_Info` ID 编号错**。规范：
+   0x05 Target Device Vendor、0x06 Target Device Name、0x07 Target Board Vendor、
+   0x08 Target Board Name、0x09 Product Firmware Version。
+   实现把 0x09–0x0C 当作设备/板信息，结果是 0x05–0x08 一律回 Len=0、
+   0x09 回 `"Espressif"`（主机期望固件版本）、0x0A–0x0C 对未定义 ID 返回了字符串。
+2. **字符串 Len 不含 `\0`**。规范要求 Len 包含终止符，参考实现用 `sizeof()`。
+3. **`DAP_Info(0x04)` 回 `"1.0.0"`**。规范里 0x04 是 CMSIS-DAP 协议版本（如 `"2.1.0"`），
+   不是产品固件版本。
+4. **`DAP_SWJ_Pins` 只回 nRESET 一位**。规范要求回 SWCLK/SWDIO/TDO/nTRST/nRESET
+   全部引脚状态；`Pin Wait` 也应按规范轮询到引脚到位，而不是固定延时。
+5. **未触发但确认不符**：
+   - `DAP_ExecuteCommands` 响应里多写了长度字节（规范与参考实现都只有 `[cmd][payload]`）；
+   - `DAP_SWD_Sequence` 用 bit6 判输入输出（规范是 bit7）、位宽按 `(info & 0x3F) + 1`
+     计算（规范是 1..64，64 编码为 0）；
+   - `DAP_SWD_Configure` 只映射成 turnaround 1/2（规范是 `(value & 3) + 1`，即 1..4，
+     并含 DataPhase 位）。
+
+### 2. 现状说明
+
+上述偏差在抓包中均未影响 µVision 的烧录流程：Keil 不发送 0x7F / 0x1D，
+`SWJ_Pins` 的返回值也未参与它的擦除决策。因此本条不阻塞 P5，按优先级排在功能开发之后。

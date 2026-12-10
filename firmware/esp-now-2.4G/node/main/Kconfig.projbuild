@@ -12,12 +12,28 @@ menu "WirelessDAPLink node"
         int "User UART baud rate"
         default 115200
 
+    choice WL_BOARD
+        prompt "Node board variant"
+        default WL_BOARD_ORIG
+        help
+            The two boards share one firmware source and differ only in the
+            image that is flashed: the status LED pin and its type. Build one
+            image per board type; no runtime detection is done.
+
+        config WL_BOARD_ORIG
+            bool "Original board: plain LED on GPIO1"
+        config WL_BOARD_WS2812
+            bool "New board: WS2812 RGB LED on GPIO48"
+    endchoice
+
     config WL_LED_GPIO
         int "Status LED GPIO (-1 disables)"
         range -1 48
+        default 48 if WL_BOARD_WS2812
         default 1
         help
             Solid on when unpaired, off when connected, toggles on data.
+            Follows WL_BOARD unless changed by hand here.
 
     config WL_LED_ACTIVE_HIGH
         bool "Status LED is active high"
@@ -25,6 +41,15 @@ menu "WirelessDAPLink node"
         help
             Off (n) when the LED lights on a low GPIO level. The current node
             board is active low.
+
+    config WL_LED_RGB
+        bool "Status LED is a WS2812 RGB LED (RMT)"
+        default y if WL_BOARD_WS2812
+        default n
+        help
+            Drives a WS2812/WS2812B LED on WL_LED_GPIO with one RMT channel.
+            Red while unpaired, off when connected, green/off toggle on data.
+            WL_LED_ACTIVE_HIGH does not apply; the data line is driven by RMT.
 
     config WL_SWD_CONSOLE
         bool "Start the local SWD console (P3.5 bring-up)"

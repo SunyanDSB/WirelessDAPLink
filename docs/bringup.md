@@ -288,6 +288,31 @@ idf.py -B /home/dai/build/wl_node build
 idf.py -B /home/dai/build/wl_node -p <PORT> flash
 ```
 
+板型变体：两种 ESP32-S3 节点共用同一份源码，**差异只在烧录的镜像**（LED 引脚与类型），
+不做运行时检测。
+
+| 板型 | 构建配置 | 状态灯 |
+|---|---|---|
+| 原板 | 默认 `sdkconfig`（`WL_BOARD_ORIG`） | 普通 LED，GPIO1 |
+| 新板 | `sdkconfig.ws2812.defaults`（`WL_BOARD_WS2812`） | WS2812 RGB，GPIO48 |
+
+新板用独立的 build 目录和 sdkconfig：
+
+```bash
+idf.py -B /home/dai/build/wl_node_ws2812 \
+    -DSDKCONFIG=/home/dai/build/wl_node_ws2812/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ws2812.defaults" \
+    set-target esp32s3
+idf.py -B /home/dai/build/wl_node_ws2812 build
+idf.py -B /home/dai/build/wl_node_ws2812 -p <PORT> flash
+```
+
+两种镜像不要混用：烧原板时用默认 sdkconfig，烧新板时用上面的独立目录；在
+menuconfig 里也可以直接切 `Node board variant`。
+
+> WSL 里的 `/dev/ttyUSBn` 编号会随插拔变化，烧录前先读 3 秒日志确认板型：
+> bridge 打 `nodes: bound ...`，node 打 `link: state ...`。不要按旧文档的端口号直接烧。
+
 ### 3.2 引脚与行为
 
 | 项 | 内容 |
@@ -298,6 +323,7 @@ idf.py -B /home/dai/build/wl_node -p <PORT> flash
 | 已配对 | 上电直接以加密 peer 上线，不再广播；心跳 500 ms |
 | 透传 | `SERIAL_DOWN` → UART TX；UART RX → `SERIAL_UP`；环满丢弃计数 |
 | 状态灯 | GPIO1（`CONFIG_WL_LED_GPIO`）：未连接常亮；已连接熄灭；每收到一次数据翻转，数据停止 300 ms 后回到熄灭；`CONFIG_WL_LED_ACTIVE_HIGH` 配极性，本板为**低电平点亮**（默认 n） |
+| 状态灯（WS2812） | 新板 `CONFIG_WL_BOARD_WS2812`：WS2812/WS2812B 接 **GPIO48**，由 RMT 驱动，规则不变——未连接**红灯常亮**，已连接熄灭，数据活动绿/黑翻转，300 ms 后回灭；`CONFIG_WL_LED_ACTIVE_HIGH` 不适用 |
 | 控制台 | UART0（板载 USB-UART，115200），便于和 bridge 一起看日志 |
 
 ### 3.3 上板配对流程

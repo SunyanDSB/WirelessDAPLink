@@ -283,15 +283,17 @@ def main():
               "%d+%d bytes, %d+%d bytes" %
               (len(rsp_cap), len(rsp5), len(ref63), len(ref5)))
 
-        # Match transfer against the DP IDCODE.
+        # Match transfer against the DP IDCODE. A match read returns no data
+        # byte (CMSIS-DAP: "no data is sent for other operations"), and a
+        # failed match is not counted in the response transfer count.
         rsp = console.run("swd dap " + hex_bytes(
             bytes([0x05, 0x00, 0x01, 0x12]) + idcode.to_bytes(4, "little")))
-        check("transfer match hit", rsp == bytes([0x05, 0x01, 0x01, 0x01]),
+        check("transfer match hit", rsp == bytes([0x05, 0x01, 0x01]),
               hex_bytes(rsp))
         rsp = console.run("swd dap " + hex_bytes(
             bytes([0x05, 0x00, 0x01, 0x12]) +
             (idcode ^ 0xFF).to_bytes(4, "little")))
-        check("transfer match miss", rsp == bytes([0x05, 0x01, 0x11, 0x00]),
+        check("transfer match miss", rsp == bytes([0x05, 0x00, 0x11]),
               hex_bytes(rsp))
 
         # ID_DAP_Info string fields.

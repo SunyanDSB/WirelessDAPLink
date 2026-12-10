@@ -1,0 +1,11 @@
+# New ESP32-S3 node boards: WS2812 RGB status LED on GPIO48.
+#
+# The original boards keep the defaults (plain LED on GPIO1) and need no
+# fragment. Build each variant into its own build directory:
+#
+#   idf.py -B /home/dai/build/wl_node_rgb \
+#       -DSDKCONFIG=/home/dai/build/wl_node_rgb/sdkconfig \
+#       -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ws2812.defaults" \
+#       set-target esp32s3
+#   idf.py -B /home/dai/build/wl_node_rgb build
+CONFIG_WL_BOARD_WS2812=y
